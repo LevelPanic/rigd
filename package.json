@@ -1,0 +1,28 @@
+{
+  "name": "rigd",
+  "version": "0.1.0",
+  "description": "Detached sandboxes for AI agents — run processes in throwaway git worktrees and surgically touch any branch.",
+  "type": "module",
+  "bin": {
+    "rigd": "src/cli.ts"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "rigd": "node src/cli.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "git",
+    "worktree",
+    "sandbox",
+    "ai-agents",
+    "cli"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5.7"
+  }
+}

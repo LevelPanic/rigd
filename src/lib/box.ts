@@ -4,6 +4,11 @@ import { git, tryGit } from "./git.ts";
 import { boxDir } from "./paths.ts";
 import { linkInto } from "./symlinks.ts";
 import { loadRegistry, upsertBox, getBox, deleteBox } from "./registry.ts";
+import {
+  commitsAhead,
+  protectCurrentLineage,
+  snapshotAbandonedLineage,
+} from "./recovery.ts";
 import type { RigBox } from "../types.ts";
 
 /** A box always lands detached; this is the default commit it detaches at. */
@@ -54,9 +59,10 @@ export function listBoxes(): RigBox[] {
   return loadRegistry().boxes;
 }
 
-/** Remove a box's worktree and registry entry. */
+/** Remove a box's worktree and registry entry. Unpushed commits survive via recovery refs. */
 export function removeBox(id: string, force = false): void {
   const box = requireBox(id);
+  protectCurrentLineage(box); // keep any unpushed work reachable after the worktree is gone
   const args = ["-C", box.repoRoot, "worktree", "remove", box.dir];
   if (force) args.push("--force");
   git(args);
@@ -68,6 +74,7 @@ export function syncBox(id: string, force = false): string {
   const box = requireBox(id);
   fetchBase(box.repoRoot, box.base);
   if (!force) assertSafeToLeave(box);
+  else snapshotAbandonedLineage(box); // --force: keep any work we're about to reset off
   git(["-C", box.dir, "checkout", "--detach", box.base]);
   const headCommit = git(["-C", box.dir, "rev-parse", "HEAD"]);
   upsertBox({ ...box, headCommit });
@@ -83,6 +90,7 @@ export function checkoutBox(id: string, ref: string, force = false): string {
   const box = requireBox(id);
   fetchBase(box.repoRoot, ref);
   if (!force) assertSafeToLeave(box);
+  else snapshotAbandonedLineage(box); // --force: keep any work we're about to switch off
   git(["-C", box.dir, "checkout", "--detach", ref]);
   const headCommit = git(["-C", box.dir, "rev-parse", "HEAD"]);
   upsertBox({ ...box, base: ref, headCommit });
@@ -143,10 +151,4 @@ function assertSafeToLeave(box: RigBox): void {
         `Push them first (rigd push), or pass --force to move off them.`,
     );
   }
-}
-
-/** Count of commits reachable from HEAD but not from `base` (tolerant of a stale box). */
-function commitsAhead(dir: string, base: string): number {
-  const out = tryGit(["-C", dir, "rev-list", "--count", `${base}..HEAD`]);
-  return out ? Number.parseInt(out, 10) || 0 : 0;
 }

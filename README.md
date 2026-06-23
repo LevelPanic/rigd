@@ -165,9 +165,9 @@ Print a process's captured output, or follow it with `-f`.
 
 SIGTERM a running process and mark it exited.
 
-### `rigd commit <box> -m <msg> [--all] [--no-verify]` ✅
+### `rigd commit <box> -m <msg> [--all] [--add-all] [--no-verify]` ✅
 
-Commit staged (or `--all`) changes inside the box, on its detached HEAD. Reconciles the box's loose commits and points the recovery ref (`refs/rigd/<box>`) at HEAD. Hooks run (deps are symlinked); `--no-verify` skips them.
+Commit on the box's detached HEAD. `--all` stages tracked modifications (it **skips new files** — you'll be warned); `--add-all` stages everything incl. new/deleted files. Protects the lineage with a recovery ref (`refs/rigd/<box>/head`). Hooks run (deps are symlinked); `--no-verify` skips them.
 
 ### `rigd push <box> --branch <name> [--force] [--pr]` ✅
 
@@ -180,7 +180,7 @@ Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:
 
 ### `rigd commits <box> [--json]` ✅
 
-List the box's commits ahead of its base — sha + message — protected by the recovery ref.
+The box's commits ahead of base, **plus any abandoned lineages** still held by recovery refs — so work that a forced `sync`/`checkout` reset off (or a removed box left behind) stays visible and recoverable, never silently lost.
 
 ### `rigd touch <box> <branch> -m <msg> -f <file…>` 🚧
 
@@ -267,6 +267,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 - **`sync`/`checkout` refuse to strand work** — they stop if the box has uncommitted *or unpushed* changes. `--force` overrides (and can discard). `down --force` discards uncommitted work too.
 - **`push` won't bare-force or touch `main`** — non-fast-forward pushes require `--force-with-lease`, and the default/protected branch is refused. Prevents clobbering teammates or main.
 - **Process tracking is pid-based.** rigd verifies a pid is genuinely the process it spawned (by start time), so a reused pid is never mistaken or wrongly signalled — but tracked processes don't survive a machine reboot. `stop` signals the whole process group, so wrapper commands (`pnpm dev`, etc.) are fully stopped, grandchildren included.
+- **Recovery refs accumulate and aren't auto-pruned.** Every protected/abandoned lineage stays under `refs/rigd/<box>/*` (in the source repo) until you remove it — that's deliberate (never lose work). Once a lineage is safely on a remote, you can prune it: `git for-each-ref refs/rigd/<box>` then `git update-ref -d <ref>`.
 - **Detached HEAD warnings** are expected — that's the design. Recovery refs keep commits safe.
 - **`git branch --show-current` is empty** inside a box (it's detached). A tool that demands a branch name won't find one.
 - **Symlinked deps mean the box shares the source repo's installed packages.** If you change versions in the source repo, boxes see it immediately.

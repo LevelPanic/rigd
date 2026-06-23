@@ -27,7 +27,8 @@ export function runCommits(argv: string[]): void {
   if (view.ahead.length > 0) {
     console.log("Ahead of base:");
     for (const commit of view.ahead) {
-      console.log(`  ${commit.sha.slice(0, 10)}  ${commit.message}`);
+      const tag = commit.pushed ? "[pushed]" : "[local] ";
+      console.log(`  ${tag} ${commit.sha.slice(0, 10)}  ${commit.message}`);
     }
   }
   if (view.recovered.length > 0) {

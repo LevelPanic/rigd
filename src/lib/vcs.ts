@@ -4,7 +4,12 @@ import { rmSync, existsSync } from "node:fs";
 import { git, tryGit } from "./git.ts";
 import { requireBox } from "./box.ts";
 import { upsertBox } from "./registry.ts";
-import { commitsAhead, protectCurrentLineage, listRecoveryRefs } from "./recovery.ts";
+import {
+  commitsAhead,
+  protectCurrentLineage,
+  listRecoveryRefs,
+  isReachableFromRemote,
+} from "./recovery.ts";
 import type { LooseCommit, RigBox } from "../types.ts";
 
 /** Unit separator — safe field delimiter for `git log --format`. */
@@ -67,41 +72,57 @@ export function pushBox(id: string, options: PushOptions): PushResult {
   const args = ["-C", box.dir, "push", "origin", `HEAD:refs/heads/${options.branch}`];
 
   if (options.force) {
-    // A lease needs a baseline: fetch the target, then require the remote to
-    // still be at that value. Without this, --force-with-lease can't protect a
-    // branch the box never fetched (it silently no-ops or errors "stale info").
-    tryGit(["-C", box.dir, "fetch", "origin", options.branch]);
-    const remoteSha = tryGit([
-      "-C",
-      box.dir,
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `refs/remotes/origin/${options.branch}`,
-    ]);
-    if (remoteSha) {
-      args.push(`--force-with-lease=${options.branch}:${remoteSha}`);
-    }
-    // else: the branch is new on the remote → a normal push creates it; no force needed.
+    // Lease against what THIS box last put on (or fetched from) the branch — NOT
+    // a fresh fetch. A fresh fetch would reset the baseline to "now" and make
+    // force-with-lease a bare force; this version actually refuses to overwrite
+    // work the box hasn't seen.
+    args.push(`--force-with-lease=${options.branch}:${leaseBaseline(box, options.branch)}`);
   }
 
   try {
     git(args);
   } catch (error) {
     const message = (error as Error).message;
-    if (/rejected|non-fast-forward|fetch first|stale info/i.test(message)) {
+    if (/stale info/i.test(message)) {
       throw new Error(
-        `${message}\n→ Remote "${options.branch}" moved since fetch. Re-run with --force to retry against the new tip.`,
+        `${message}\n→ "${options.branch}" changed on the remote since this box last saw it — force refused to protect that work. Run \`rigd checkout origin/${options.branch}\` to inspect it, then re-decide.`,
+      );
+    }
+    if (/rejected|non-fast-forward|fetch first/i.test(message)) {
+      throw new Error(
+        `${message}\n→ "${options.branch}" has commits this box doesn't. Pass --force to overwrite (only after you've seen them).`,
       );
     }
     throw error;
   }
+
+  recordPush(box, options.branch, head);
   return { branch: options.branch, head };
 }
 
+/**
+ * The sha a force's lease must match: what THIS box last pushed to the branch.
+ * Force only applies to branches the box pushed — anything else fails closed, so
+ * a force can never overwrite a branch the box doesn't own. The lease still
+ * catches a concurrent writer that moved the branch since our last push.
+ */
+function leaseBaseline(box: RigBox, branch: string): string {
+  const lastPushed = box.pushed?.[branch];
+  if (lastPushed) return lastPushed;
+  throw new Error(
+    `Refusing to force-push "${branch}": this box hasn't pushed it, so --force would overwrite work it doesn't own. ` +
+      `Push to a new branch, or (for a fast-forward) push without --force.`,
+  );
+}
+
+/** Remember what we put on the branch, so a later force can lease against it. */
+function recordPush(box: RigBox, branch: string, head: string): void {
+  upsertBox({ ...box, pushed: { ...(box.pushed ?? {}), [branch]: head } });
+}
+
 export interface CommitsView {
-  /** Commits ahead of the box's base (its active work). */
-  ahead: LooseCommit[];
+  /** Commits ahead of the box's base, each flagged with whether it's on a remote. */
+  ahead: Array<LooseCommit & { pushed: boolean }>;
   /** Detached lineages held by recovery refs that aren't in the current lineage. */
   recovered: Array<{ ref: string; sha: string; message: string }>;
 }
@@ -109,7 +130,10 @@ export interface CommitsView {
 /** The box's commits ahead of base, plus any abandoned lineages still recoverable. */
 export function commitsView(id: string): CommitsView {
   const box = requireBox(id);
-  const ahead = reconcileLooseCommits(id);
+  const ahead = reconcileLooseCommits(id).map((commit) => ({
+    ...commit,
+    pushed: isReachableFromRemote(box.dir, commit.sha),
+  }));
   const recovered = listRecoveryRefs(box)
     .filter((entry) => !entry.ref.endsWith("/head")) // the head ref is the current lineage
     .filter((entry) => !isAncestor(box.dir, entry.sha, "HEAD")) // skip what's already current

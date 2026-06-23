@@ -67,13 +67,13 @@ Re-run any check: see §6.
 ## 5. Risk areas — scrutinize these
 
 1. **Recovery completeness.** rigd only snapshots on *its own* `sync --force`/`checkout --force`/`down`. If an agent runs **raw `git` inside the box** (e.g. `rigd run box -- git reset --hard`), rigd isn't in the loop → work can be lost. Is that acceptable, or should `protectCurrentLineage` run more eagerly (e.g. on every `ls`/`run`)?
-2. **`--force-with-lease=<branch>:<sha>` correctness.** Verify the refname form actually protects (only the happy path was tested, not a real concurrent-writer rejection). Is `<branch>:<sha>` the right lease spec, or should it be `refs/heads/<branch>:<sha>`?
+2. **`push --force` — now strict (resolved).** `--force` only leases against what *this box* pushed (`box.pushed[branch]`); it fails closed on any branch the box doesn't own, and refuses (`stale info`) if a concurrent writer moved the branch since the box's push. Tested all three: clobber-prevention, own-amend re-push, concurrent-writer rejection. Scrutinize: is "own-pushes-only" too strict for a legitimately rebased *checked-out* branch (you'd push non-force if FF, else use a new branch)?
 3. **Process start-time identity.** `ps -o lstart=` parsed via `Date.parse`, compared to ISO `startedAt` within a 5s tolerance. Confirm this is robust across timezones/DST/locale and on Linux (developed on macOS). Tolerance too loose/tight?
 4. **touch edge cases.** Reviewed + hardened: rejects path escapes (`..`/absolute), preserves blob mode (guards against tree/symlink/submodule modes), warns on overwriting differing branch content, checks committer identity, distinguishes offline-fetch from not-found. Still open: **no deletions** (add/update only); a **brand-new executable loses `+x`** (defaults `100644`); **symlink/binary** content unverified.
 5. **Registry concurrency.** load-modify-save is not atomic — parallel `spawn`/`commit` could clobber. Fine for sequential agent use; flag if that assumption is wrong.
 6. **Protected-branch policy.** push *and* touch refuse the default branch by design. The user's stated intent for `touch` was "any branch on origin" — is refusing `main` too strict? Should there be `--allow-protected`?
 7. **Deferred by the user:** no shell in `run`/`spawn` (no `&&`/pipes/globs — use `sh -c`), and no `run` timeout (a hung command blocks). Intentional gaps.
-8. **Recovery refs accumulate** under `refs/rigd/<box>/*` and are never auto-pruned (safety). No `commits --prune` yet.
+8. **Recovery refs** under `refs/rigd/<box>/*`: `down` now prunes the ones whose work is already on a remote and keeps (warns about) unpushed ones, so a removed/reused id is clean. Live boxes still accumulate `abandoned-*` refs across forced resets (by design — safety); no `commits --prune` for a live box yet.
 
 ---
 

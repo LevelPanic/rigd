@@ -8,6 +8,7 @@ import {
   commitsAhead,
   protectCurrentLineage,
   snapshotAbandonedLineage,
+  pruneSafeRecoveryRefs,
 } from "./recovery.ts";
 import type { RigBox } from "../types.ts";
 
@@ -59,14 +60,20 @@ export function listBoxes(): RigBox[] {
   return loadRegistry().boxes;
 }
 
-/** Remove a box's worktree and registry entry. Unpushed commits survive via recovery refs. */
-export function removeBox(id: string, force = false): void {
+/**
+ * Remove a box's worktree and registry entry. Cleans up recovery refs whose
+ * work is already on a remote (so reusing the id later is pristine) but keeps —
+ * and returns — any refs holding **unpushed** work, so nothing is lost.
+ */
+export function removeBox(id: string, force = false): string[] {
   const box = requireBox(id);
-  protectCurrentLineage(box); // keep any unpushed work reachable after the worktree is gone
+  protectCurrentLineage(box); // capture any unpushed current work before the worktree goes
+  const kept = pruneSafeRecoveryRefs(box); // drop pushed refs, keep unpushed
   const args = ["-C", box.repoRoot, "worktree", "remove", box.dir];
   if (force) args.push("--force");
   git(args);
   deleteBox(id);
+  return kept;
 }
 
 /** Re-sync a box to the latest of its base: fetch + detached reset. */
@@ -88,13 +95,35 @@ export function syncBox(id: string, force = false): string {
  */
 export function checkoutBox(id: string, ref: string, force = false): string {
   const box = requireBox(id);
-  fetchBase(box.repoRoot, ref);
+  const target = resolveCheckoutRef(box, ref);
   if (!force) assertSafeToLeave(box);
   else snapshotAbandonedLineage(box); // --force: keep any work we're about to switch off
-  git(["-C", box.dir, "checkout", "--detach", ref]);
+  git(["-C", box.dir, "checkout", "--detach", target]);
   const headCommit = git(["-C", box.dir, "rev-parse", "HEAD"]);
-  upsertBox({ ...box, base: ref, headCommit });
+  upsertBox({ ...box, base: target, headCommit });
   return headCommit;
+}
+
+/**
+ * Normalize a checkout ref + refresh it. A bare branch name that exists on the
+ * remote becomes `origin/<name>` (so the box tracks the remote and `sync`
+ * refreshes it); a sha/tag/already-qualified ref is used as-is.
+ */
+function resolveCheckoutRef(box: RigBox, ref: string): string {
+  if (ref.startsWith("origin/")) {
+    tryGit(["-C", box.dir, "fetch", "origin", ref.slice("origin/".length)]);
+    return ref;
+  }
+  tryGit(["-C", box.dir, "fetch", "origin", ref]);
+  const asRemote = tryGit([
+    "-C",
+    box.dir,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/remotes/origin/${ref}`,
+  ]);
+  return asRemote ? `origin/${ref}` : ref;
 }
 
 /** Commits the box has that aren't in its base — i.e. its unpushed work. */

@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
-import { removeBox, boxCommitsAhead } from "../lib/box.ts";
+import { removeBox } from "../lib/box.ts";
 
-/** `rigd down <box> [--force]` — remove a box's worktree and registry entry. */
+/** `rigd down <box> [--force]` — remove a box; clean pushed recovery refs, keep unpushed. */
 export function runDown(argv: string[]): void {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -12,12 +12,11 @@ export function runDown(argv: string[]): void {
   const id = positionals[0];
   if (!id) throw new Error("Usage: rigd down <box> [--force]");
 
-  const ahead = boxCommitsAhead(id);
-  if (ahead > 0) {
+  const kept = removeBox(id, values.force);
+  console.log(`✓ removed box "${id}"`);
+  if (kept.length > 0) {
     console.warn(
-      `⚠ box "${id}" has ${ahead} commit(s) not in its base — removing the worktree drops easy access to them.`,
+      `⚠ kept ${kept.length} recovery ref(s) holding UNPUSHED work (not lost): ${kept.join(", ")}`,
     );
   }
-  removeBox(id, values.force);
-  console.log(`✓ removed box "${id}"`);
 }

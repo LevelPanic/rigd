@@ -135,7 +135,7 @@ List boxes — id, base, head commit, running-process count, and path.
 
 ### `rigd checkout <box> <ref> [--force]` ✅
 
-Switch what a box tracks — a detached checkout to any branch/tag/sha (`origin/feature-x`, `origin/main`, a commit). The ref becomes the box's new base (its `sync` target), so this is how a box **roams branches while staying detached**. Refuses if switching would strand uncommitted or unpushed work; `--force` overrides. (Aliased as `co`.)
+Switch what a box tracks — a detached checkout to any branch/tag/sha. A **bare branch name** that exists on the remote (e.g. `dev`, `feature/x`) is normalized to `origin/<name>` and fetched, so the box tracks the remote and `sync` refreshes it; a sha/tag/`origin/…` ref is used as-is. The ref becomes the box's new base, so this is how a box **roams branches while staying detached**. Refuses if switching would strand uncommitted or unpushed work; `--force` overrides. (Aliased as `co`.)
 
 ### `rigd sync <box> [--force]` ✅
 
@@ -143,7 +143,7 @@ Fetch the box's base and detached-reset to it — the safe "get latest" for a de
 
 ### `rigd down <box> [--force]` ✅
 
-Remove a box's worktree and registry entry. **Warns** if the box has commits not in its base, so you don't drop access to unpushed work. `--force` removes even with uncommitted changes.
+Remove a box's worktree and registry entry. **Prunes recovery refs whose work is already on a remote** (so reusing the id later is pristine) but **keeps — and warns about — any holding unpushed work**, so nothing is lost. `--force` removes even with uncommitted changes.
 
 ### `rigd run <box> -- <cmd…>` ✅
 
@@ -173,14 +173,14 @@ Commit on the box's detached HEAD. `--all` stages tracked modifications (it **sk
 
 Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:refs/heads/<name>`) — no local branch, box stays detached. Guards:
 
-- **`--force` is `--force-with-lease`** — never a bare force; overwrites a remote branch *only* if it's where you expect.
+- **`--force` only works on a branch THIS box pushed** — it leases against your last push (`--force-with-lease`), so it refuses if a concurrent writer moved the branch, and **fails closed** on any branch the box doesn't own (can't clobber unseen work).
 - **Refuses the default/protected branch** (`main`/`master`/origin's default) — that's what PRs are for.
 - **Refuses an empty push** (no commits beyond base; nothing to ship).
 - `--pr` opens a pull request via `gh` (best-effort; the push succeeds regardless).
 
 ### `rigd commits <box> [--json]` ✅
 
-The box's commits ahead of base, **plus any abandoned lineages** still held by recovery refs — so work that a forced `sync`/`checkout` reset off (or a removed box left behind) stays visible and recoverable, never silently lost.
+The box's commits ahead of base — each flagged **`[pushed]`** (already on a remote) or **`[local]`** — **plus any abandoned lineages** still held by recovery refs, so work that a forced `sync`/`checkout` reset off (or a removed box left behind) stays visible and recoverable, never silently lost.
 
 ### `rigd touch <box> <branch> -m <msg> -f <file> [-f <file>…]` ✅
 

@@ -46,6 +46,8 @@ export interface RigBox {
   createdAt: string;
   processes: RigProcess[];
   commits: LooseCommit[];
+  /** Last commit this box pushed to each branch — the baseline for force-with-lease. */
+  pushed?: Record<string, string>;
 }
 
 export interface Registry {

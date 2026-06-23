@@ -40,6 +40,29 @@ export function snapshotAbandonedLineage(box: RigBox): string | null {
   return ref;
 }
 
+/** Whether a commit is reachable from any remote branch (i.e. already pushed). */
+export function isReachableFromRemote(dir: string, sha: string): boolean {
+  const out = tryGit(["-C", dir, "branch", "-r", "--contains", sha]);
+  return !!out && out.trim().length > 0;
+}
+
+/**
+ * Delete recovery refs whose commits are already on a remote (safe — the work
+ * is preserved elsewhere); keep the rest so unpushed work is never lost.
+ * Returns the refs that were kept.
+ */
+export function pruneSafeRecoveryRefs(box: RigBox): string[] {
+  const kept: string[] = [];
+  for (const { ref, sha } of listRecoveryRefs(box)) {
+    if (isReachableFromRemote(box.dir, sha)) {
+      tryGit(["-C", box.dir, "update-ref", "-d", ref]);
+    } else {
+      kept.push(ref);
+    }
+  }
+  return kept;
+}
+
 /** All recovery refs for a box, with the commit each points at. */
 export function listRecoveryRefs(box: RigBox): Array<{ ref: string; sha: string }> {
   const out = tryGit([

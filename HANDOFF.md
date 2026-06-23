@@ -1,0 +1,101 @@
+# rigd — review handoff / second-opinion context
+
+A self-contained brief so another agent can review rigd cold. Pair it with `README.md` (user-facing) and the git history (one commit per slice). **Be adversarial — poke the risk areas in §5.**
+
+---
+
+## 1. What it is (30s)
+
+A standalone CLI (`~/Desktop/Projects/rigd`) that gives an AI agent a **detached sandbox** per repo:
+
+- **box** — a detached git worktree with the source repo's `node_modules`/env **symlinked in** (instant; tests/typecheck/hooks work). Run processes in it.
+- **commit/push** — commit on the box's detached HEAD; push HEAD straight to a remote branch (no local branch).
+- **touch** — patch *any* origin branch via pure git plumbing, **no checkout**.
+
+Goal: let an agent test/verify/deliver changes to branches **without touching the user's working tree or current branch**.
+
+**Stack:** TypeScript run **directly by Node ≥22.6** (native type-stripping) — **zero runtime deps, zero build step**. Arg parsing is `node:util` `parseArgs`. State in `~/.rigd/` (`registry.json` + `boxes/<id>/` worktrees + `logs/`).
+
+**Status:** all 4 slices implemented + each reviewed/hardened. Typecheck clean. Not yet used against a real remote at scale (smoke-tested with bare-repo fixtures).
+
+---
+
+## 2. Architecture map
+
+```
+src/cli.ts                 # command router (parseArgs per command)
+src/types.ts               # RigBox, RigProcess, LooseCommit, Registry
+src/lib/
+  git.ts                   # safe git exec (arg arrays); surfaces real stderr on failure
+  paths.ts                 # ~/.rigd layout (RIGD_HOME override)
+  registry.ts              # load/save/get/upsert/delete boxes (JSON)
+  symlinks.ts              # link node_modules (+ apps/*, packages/*) + env into a box
+  box.ts                   # box lifecycle: create(detached)/list/checkout/sync/remove + guards
+  recovery.ts              # append-only recovery refs (refs/rigd/<box>/*) — the anti-data-loss layer
+  process.ts               # run/spawn/ps/stop/logs internals (pid + start-time identity)
+  vcs.ts                   # commit / push / commits view / touch (plumbing)
+src/commands/*.ts          # thin CLI wrappers, one per command
+```
+
+Dependency direction: `commands → lib`; within lib, `box`/`vcs` → `recovery`/`git`/`registry` (no cycles; `recovery` imports only `git`+types).
+
+---
+
+## 3. Core model & invariants (verify these hold)
+
+1. **Boxes are always detached.** `up` and `sync`/`checkout` all use `--detach`. This is what lets many boxes sit on `origin/main` at once (a branch can only be checked out in one worktree). `base` is the box's current tracking ref; `checkout` retargets it.
+2. **Never strand work.** `sync`/`checkout` refuse if the box has uncommitted **or unpushed** commits; `--force` overrides but first **snapshots** the lineage to a recovery ref. `down` protects the current lineage before removing the worktree.
+3. **Loose commits are never lost.** Recovery refs are **append-only and per-lineage** (`refs/rigd/<box>/head` for current, `refs/rigd/<box>/abandoned-<sha>` stamped before HEAD leaves committed work). A single mutable ref was the original bug (commit→reset→commit orphaned the first lineage). `commits` surfaces both ahead-of-base and recovered lineages.
+4. **Delivery guards (push & touch).** Refuse the default/protected branch (`main`/`master`/origin's default via `ls-remote` fallback); refuse empty/no-op; `push --force` fetches first then uses `--force-with-lease=<branch>:<sha>` (never bare force).
+5. **touch = no checkout.** Builds the new tree in a throwaway `GIT_INDEX_FILE` over the branch tip, `commit-tree`, push `<commit>:refs/heads/<branch>`. The box HEAD must not move (verified).
+6. **Process identity.** A tracked pid is "ours" only if alive AND its OS start time (`ps -o lstart`) matches the recorded `startedAt` — guards pid reuse. `stop` signals the **process group** (`-pid`) and escalates SIGTERM→SIGKILL, marking exited only when actually gone.
+
+---
+
+## 4. What's tested (and how)
+
+No unit-test suite yet — verified via **bare-repo fixture smoke tests** (create bare origin + source repo under a temp `RIGD_HOME`, drive the CLI, assert with raw git). Confirmed live:
+
+- box: up(detached)/ls/down + node_modules symlink; `sync` refuses unpushed (+ `--force` resets); `checkout` roams; `down` warns.
+- processes: run (output + exit code + `--json`); spawn (detached, logged); ps/logs/stop; **group-kill of a grandchild**; SIGKILL escalation on a SIGTERM-ignorer; failed-launch detection.
+- vcs: commit `--all`/`--add-all` + untracked warning; **abandon→recommit survives `git gc --prune=now`** (the data-loss fix); `commits` shows recovered lineage; push guards (default/empty) + force-with-lease; touch patches a branch with HEAD unmoved + guards.
+
+Re-run any check: see §6.
+
+---
+
+## 5. Risk areas — scrutinize these
+
+1. **Recovery completeness.** rigd only snapshots on *its own* `sync --force`/`checkout --force`/`down`. If an agent runs **raw `git` inside the box** (e.g. `rigd run box -- git reset --hard`), rigd isn't in the loop → work can be lost. Is that acceptable, or should `protectCurrentLineage` run more eagerly (e.g. on every `ls`/`run`)?
+2. **`--force-with-lease=<branch>:<sha>` correctness.** Verify the refname form actually protects (only the happy path was tested, not a real concurrent-writer rejection). Is `<branch>:<sha>` the right lease spec, or should it be `refs/heads/<branch>:<sha>`?
+3. **Process start-time identity.** `ps -o lstart=` parsed via `Date.parse`, compared to ISO `startedAt` within a 5s tolerance. Confirm this is robust across timezones/DST/locale and on Linux (developed on macOS). Tolerance too loose/tight?
+4. **touch edge cases.** No deletions (add/update only); new files default to mode `100644` (a new executable loses `+x`); content read from the box working tree (symlink handling?). Nested paths verified; binary files not.
+5. **Registry concurrency.** load-modify-save is not atomic — parallel `spawn`/`commit` could clobber. Fine for sequential agent use; flag if that assumption is wrong.
+6. **Protected-branch policy.** push *and* touch refuse the default branch by design. The user's stated intent for `touch` was "any branch on origin" — is refusing `main` too strict? Should there be `--allow-protected`?
+7. **Deferred by the user:** no shell in `run`/`spawn` (no `&&`/pipes/globs — use `sh -c`), and no `run` timeout (a hung command blocks). Intentional gaps.
+8. **Recovery refs accumulate** under `refs/rigd/<box>/*` and are never auto-pruned (safety). No `commits --prune` yet.
+
+---
+
+## 6. Run & test
+
+```bash
+cd ~/Desktop/Projects/rigd
+node src/cli.ts --help          # zero-build; needs Node >= 22.6
+npm run typecheck               # tsc --noEmit (only dev dep)
+```
+
+Smoke pattern (isolated, touches nothing real):
+```bash
+export RIGD_HOME=/tmp/rigd-test           # sandbox all state
+git init --bare /tmp/o.git                 # fake origin
+# … create a source repo with a remote, then drive: up → run → commit → push → touch
+node src/cli.ts up /path/to/src --base origin/main --name t
+```
+The git history has one commit per slice; the two `fix(...)` commits are the post-review hardening passes (worth reading the messages).
+
+---
+
+## 7. The ask
+
+Second opinion on: the **recovery-ref design** (§3.3, §5.1) and the **delivery guards** (§3.4, §5.2) above all — that's the part that moves real code to real branches, so correctness there matters most. Everything else is recoverable; a silent lost-commit or a wrong force-push is not.

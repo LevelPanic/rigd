@@ -13,7 +13,7 @@ Built for agents that need to touch a branch *other* than the one in your workin
 An AI agent working in your repo constantly hits the same wall: the thing it needs to change isn't checked out, and switching branches (or spinning a worktree by hand) is slow and clobbers your state. rigd splits the job into two purpose-built tools:
 
 - **box** — a real, **detached** worktree with your dependencies **symlinked in**. Instant to create, and tests / typecheck / git hooks all work because the deps are already there. The agent's "other computer."
-- **touch** — commit to **any** branch on origin using git plumbing, with **no checkout at all**. Surgical, instant, zero footprint.
+- **touch** — commit to **any feature branch** on origin using git plumbing, with **no checkout at all** (the default branch is refused). Surgical, instant, zero footprint.
 
 Your working tree, your current branch, and your uncommitted work are **never touched**.
 
@@ -89,9 +89,9 @@ You can have **many boxes per repo** and boxes **across different repos** at the
 | Concept | What it is |
 |---|---|
 | **box** | A detached worktree (`git worktree add --detach`, default `origin/main`) with deps symlinked in. The unit you run things in. |
-| **process** | A command launched inside a box, tracked so you can list, tail, and stop it. *(slice 2)* |
-| **loose commit** | A commit made in a box's detached HEAD — recorded **per box** with a recovery ref, so detached commits are never lost or confused. *(slice 3)* |
-| **touch** | Patch any origin branch directly via git plumbing (blob → tree → commit → push), with no working tree. *(slice 4)* |
+| **process** | A command launched inside a box, tracked so you can list, tail, and stop it. |
+| **loose commit** | A commit made in a box's detached HEAD — recorded **per box** with append-only recovery refs, so detached commits are never lost or confused. |
+| **touch** | Patch any feature branch directly via git plumbing (blob → tree → commit → push), with no working tree. |
 
 ### Why detached?
 
@@ -100,7 +100,7 @@ A git branch can be checked out in **only one** worktree at a time — try to pu
 Two rules keep detached safe:
 
 - **`rigd sync` refuses to strand work.** It re-points the box to the latest base (fetch + reset — the detached `git pull`, no merge noise), but only when the box is clean. If it has uncommitted changes *or commits not yet in its base*, sync stops and tells you; `--force` resets anyway.
-- **Loose commits are reconciled, not lost.** rigd records a box's detached commits (and writes recovery refs under `refs/rigd/<box>/…`) when it inspects the box — `commits`, `sync`, and `down` surface them — so detached work is tracked per box instead of silently garbage-collected.
+- **Loose commits are reconciled, not lost.** rigd protects a box's detached commits with append-only recovery refs under `refs/rigd/<box>/…` (`commit`/`down` write them; a forced `sync`/`checkout` snapshots before abandoning) — so detached work is tracked per box, surfaced by `commits`, and never silently garbage-collected.
 
 For everything that touches files — editing, running tests, starting a dev server — a detached box behaves **exactly** like a normal `origin/main` checkout.
 
@@ -108,7 +108,7 @@ For everything that touches files — editing, running tests, starting a dev ser
 
 ## Commands
 
-> ✅ = implemented · 🚧 = scaffolded, lands in an upcoming slice
+> All commands below are implemented (✅).
 
 ### `rigd up [repo] [options]` ✅
 
@@ -238,9 +238,9 @@ The result is one clean commit on the branch, touching exactly your files — an
 
 ```
 ~/.rigd/
-  registry.json          # all boxes (id, repo, base, head, processes, commits)
+  registry.json          # all boxes (id, repo, base, head, processes, commits, pushed)
   boxes/<id>/            # each box's detached worktree
-  logs/<id>/             # per-process logs (slice 2)
+  logs/<id>/             # per-process logs
 ```
 
 Override the root with `RIGD_HOME` (handy for tests or throwaway runs):
@@ -265,9 +265,9 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 ## Gotchas
 
 - **`sync`/`checkout` refuse to strand work** — they stop if the box has uncommitted *or unpushed* changes. `--force` overrides (and can discard). `down --force` discards uncommitted work too.
-- **`push` won't bare-force or touch `main`** — non-fast-forward pushes require `--force-with-lease`, and the default/protected branch is refused. Prevents clobbering teammates or main.
+- **`push --force` can't clobber what the box doesn't own** — force only works on a branch this box pushed (leasing against its last push), fails closed otherwise, refuses if a concurrent writer moved the branch, and always refuses the default/protected branch. Prevents clobbering teammates or main.
 - **Process tracking is pid-based.** rigd verifies a pid is genuinely the process it spawned (by start time), so a reused pid is never mistaken or wrongly signalled — but tracked processes don't survive a machine reboot. `stop` signals the whole process group, so wrapper commands (`pnpm dev`, etc.) are fully stopped, grandchildren included.
-- **Recovery refs accumulate and aren't auto-pruned.** Every protected/abandoned lineage stays under `refs/rigd/<box>/*` (in the source repo) until you remove it — that's deliberate (never lose work). Once a lineage is safely on a remote, you can prune it: `git for-each-ref refs/rigd/<box>` then `git update-ref -d <ref>`.
+- **Recovery refs.** Detached lineages are protected under `refs/rigd/<box>/*` (in the source repo). `down` auto-prunes the ones already on a remote and keeps (warns about) unpushed ones, so a removed/reused id is clean. A long-lived box still accumulates `abandoned-*` refs across forced resets — deliberate (never lose work); prune them manually when safe: `git for-each-ref refs/rigd/<box>` then `git update-ref -d <ref>`.
 - **Detached HEAD warnings** are expected — that's the design. Recovery refs keep commits safe.
 - **`git branch --show-current` is empty** inside a box (it's detached). A tool that demands a branch name won't find one.
 - **Symlinked deps mean the box shares the source repo's installed packages.** If you change versions in the source repo, boxes see it immediately.

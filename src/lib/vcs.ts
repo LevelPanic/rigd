@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, isAbsolute, normalize } from "node:path";
 import { tmpdir } from "node:os";
 import { rmSync, existsSync } from "node:fs";
 import { git, tryGit } from "./git.ts";
@@ -200,6 +200,8 @@ export interface TouchOptions {
 export interface TouchResult {
   branch: string;
   commit: string;
+  /** Files whose existing (differing) content on the branch was replaced. */
+  overwrites: string[];
 }
 
 /**
@@ -210,29 +212,19 @@ export interface TouchResult {
 export function touchBranch(id: string, options: TouchOptions): TouchResult {
   const box = requireBox(id);
   assertNotProtected(box, options.branch);
+  assertIdentity(box);
   if (options.files.length === 0) {
     throw new Error("No files given. Use: rigd touch <box> <branch> -m <msg> -f <file…>");
   }
 
-  tryGit(["-C", box.dir, "fetch", "origin", options.branch]);
-  const tip = tryGit([
-    "-C",
-    box.dir,
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    `refs/remotes/origin/${options.branch}`,
-  ]);
-  if (!tip) {
-    throw new Error(`Branch "${options.branch}" not found on origin. \`touch\` patches existing branches.`);
-  }
-
+  const tip = resolveRemoteTip(box, options.branch);
   const indexFile = join(tmpdir(), `rigd-index-${process.pid}-${Date.now()}`);
   const env = { ...process.env, GIT_INDEX_FILE: indexFile };
   try {
     git(["-C", box.dir, "read-tree", tip], { env });
+    const overwrites: string[] = [];
     for (const rel of options.files) {
-      stageFileFromBox(box, tip, rel, env);
+      if (stageFileFromBox(box, tip, rel, env)) overwrites.push(rel);
     }
     const newTree = git(["-C", box.dir, "write-tree"], { env });
     if (newTree === git(["-C", box.dir, "rev-parse", `${tip}^{tree}`])) {
@@ -240,28 +232,89 @@ export function touchBranch(id: string, options: TouchOptions): TouchResult {
     }
     const commit = git(["-C", box.dir, "commit-tree", newTree, "-p", tip, "-m", options.message]);
     pushCommitToBranch(box, commit, options.branch);
-    return { branch: options.branch, commit };
+    return { branch: options.branch, commit, overwrites };
   } finally {
     rmSync(indexFile, { force: true });
   }
 }
 
-/** Hash a box file into a blob and stage it in the temp index, preserving mode. */
-function stageFileFromBox(box: RigBox, tip: string, rel: string, env: NodeJS.ProcessEnv): void {
+/** Fetch the branch and return its tip, distinguishing not-found from unreachable. */
+function resolveRemoteTip(box: RigBox, branch: string): string {
+  let fetchError: string | null = null;
+  try {
+    git(["-C", box.dir, "fetch", "origin", branch]);
+  } catch (error) {
+    fetchError = (error as Error).message;
+  }
+  const tip = tryGit([
+    "-C",
+    box.dir,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/remotes/origin/${branch}`,
+  ]);
+  if (tip) return tip;
+  if (fetchError && !/couldn't find remote ref|no such ref|not found|does not appear/i.test(fetchError)) {
+    throw new Error(`Could not reach origin to fetch "${branch}": ${fetchError}`);
+  }
+  throw new Error(`Branch "${branch}" not found on origin. \`touch\` patches existing branches.`);
+}
+
+/**
+ * Hash a box file into a blob and stage it in the temp index, preserving a blob
+ * mode. Returns true if it replaced existing, *differing* content on the branch.
+ */
+function stageFileFromBox(box: RigBox, tip: string, rel: string, env: NodeJS.ProcessEnv): boolean {
+  assertInsideBox(rel);
   if (!existsSync(join(box.dir, rel))) {
     throw new Error(`File not found in box "${box.id}": ${rel}`);
   }
   const blob = git(["-C", box.dir, "hash-object", "-w", "--", rel]);
-  const mode = modeOnBranch(box.dir, tip, rel) ?? "100644";
+  const existing = treeEntryOnBranch(box.dir, tip, rel);
+  const mode = existing && isBlobMode(existing.mode) ? existing.mode : "100644";
   git(["-C", box.dir, "update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`], { env });
+  return existing !== null && existing.sha !== blob;
 }
 
-/** The file's mode on the branch tip (to preserve executability), or null if new. */
-function modeOnBranch(dir: string, tip: string, rel: string): string | null {
+/** The file's mode + blob sha on the branch tip, or null if it isn't a file there. */
+function treeEntryOnBranch(
+  dir: string,
+  tip: string,
+  rel: string,
+): { mode: string; sha: string } | null {
   const out = tryGit(["-C", dir, "ls-tree", tip, "--", rel]);
   if (!out) return null;
-  const mode = out.split(/\s+/)[0];
-  return /^\d{6}$/.test(mode) ? mode : null;
+  // "100644 blob <sha>\t<path>"
+  const match = out.match(/^(\d{6})\s+\S+\s+([0-9a-f]+)\t/);
+  return match ? { mode: match[1], sha: match[2] } : null;
+}
+
+/** Regular-file modes only — never a tree/symlink/submodule mode in --cacheinfo. */
+function isBlobMode(mode: string): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
+/** Reject absolute paths and any `..` escape before reading/hashing. */
+function assertInsideBox(rel: string): void {
+  if (isAbsolute(rel)) {
+    throw new Error(`File path must be relative to the box, not absolute: ${rel}`);
+  }
+  const normalized = normalize(rel);
+  if (normalized === ".." || /^\.\.[/\\]/.test(normalized)) {
+    throw new Error(`File path escapes the box: ${rel}`);
+  }
+}
+
+/** commit-tree needs a committer identity; fail clearly instead of cryptically. */
+function assertIdentity(box: RigBox): void {
+  const name = tryGit(["-C", box.dir, "config", "user.name"]);
+  const email = tryGit(["-C", box.dir, "config", "user.email"]);
+  if (!name || !email) {
+    throw new Error(
+      `No git identity for box "${box.id}" — set user.name and user.email before touch.`,
+    );
+  }
 }
 
 function pushCommitToBranch(box: RigBox, commit: string, branch: string): void {

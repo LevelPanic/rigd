@@ -24,6 +24,11 @@ export function runTouch(argv: string[]): void {
   const files = values.file ?? [];
   if (files.length === 0) throw new Error("At least one file is required: -f <file>");
 
-  const { commit } = touchBranch(id, { branch, files, message: values.message });
+  const { commit, overwrites } = touchBranch(id, { branch, files, message: values.message });
   console.log(`✓ touched origin/${branch} → ${commit.slice(0, 10)} (${files.length} file(s), no checkout)`);
+  if (overwrites.length > 0) {
+    console.warn(
+      `⚠ replaced existing (differing) content on "${branch}" for: ${overwrites.join(", ")} — touch sets file content, it does not merge.`,
+    );
+  }
 }

@@ -184,7 +184,7 @@ The box's commits ahead of base, **plus any abandoned lineages** still held by r
 
 ### `rigd touch <box> <branch> -m <msg> -f <file> [-f <file>…]` ✅
 
-Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches (files already match); preserves each file's mode. See [How `touch` works](#how-touch-works).
+Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches; preserves each file's mode; rejects paths that escape the box; needs a git identity; and **warns when it overwrites existing differing content** on the branch (touch *sets* content — it doesn't merge). See [How `touch` works](#how-touch-works).
 
 ---
 

@@ -28,6 +28,27 @@ export function tryGit(args: string[], opts: ExecFileSyncOptions = {}): string |
   }
 }
 
+/**
+ * Fetch one branch from origin into its remote-tracking ref using an **explicit
+ * refspec**. A bare `git fetch origin <branch>` only writes `FETCH_HEAD`, so in a
+ * single-branch clone `refs/remotes/origin/<branch>` is never updated — readers
+ * that `rev-parse refs/remotes/origin/<branch>` then wrongly see "not found".
+ * The explicit refspec (and leading `+`) always lands the tracking ref.
+ *
+ * `required: true` throws when the fetch fails (sync/touch need freshness);
+ * otherwise it's best-effort (an offline `up`/`checkout` falls back to local refs).
+ */
+export function fetchRemoteBranch(
+  dir: string,
+  branch: string,
+  options: { required?: boolean } = {},
+): void {
+  const refspec = `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+  const args = ["-C", dir, "fetch", "origin", refspec];
+  if (options.required) git(args);
+  else tryGit(args);
+}
+
 function gitErrorMessage(error: unknown): string {
   const detail = error as { stderr?: unknown; message?: string };
   const stderr =

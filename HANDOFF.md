@@ -59,12 +59,21 @@ No unit-test suite yet — verified via **bare-repo fixture smoke tests** (creat
 - box: up(detached)/ls/down + node_modules symlink; `sync` refuses unpushed (+ `--force` resets); `checkout` roams; `down` warns.
 - processes: run (output + exit code + `--json`); spawn (detached, logged); ps/logs/stop; **group-kill of a grandchild**; SIGKILL escalation on a SIGTERM-ignorer; failed-launch detection.
 - vcs: commit `--all`/`--add-all` + untracked warning; **abandon→recommit survives `git gc --prune=now`** (the data-loss fix); `commits` shows recovered lineage; push guards (default/empty) + force-with-lease; touch patches a branch with HEAD unmoved + guards.
+- **second-opinion pass** (`scripts`-free smoke, all green): invalid `--name` rejected + spaced repo dir sanitized; recovery ref provably written after commit; SIGTERM `run` → exit 143 (clean → 0); `touch` finds a branch in a **single-branch clone**; `touch` refuses a symlink + a path resolving outside the box; offline `sync` fails loud; offline `down` **keeps** an unpushed recovery ref while online `down` prunes a pushed one.
 
 Re-run any check: see §6.
 
 ---
 
 ## 5. Risk areas — scrutinize these
+
+> **Second-opinion pass (resolved).** A prior review surfaced five issues, all now fixed + smoke-covered:
+> 1. **Box ids weren't validated** → a name with a space/`:`/`~` made `refs/rigd/<id>/…` an invalid ref and the (swallowed) write silently no-op'd, leaving loose commits unprotected. Now: ids validated (`--name`) / sanitized (auto-derived), and the recovery-ref writes **hard-fail** instead of `tryGit`.
+> 2. **`sync`/`touch`/`checkout` fetched a bare branch** → stale on a swallowed failure, and broken in single-branch clones (the tracking ref never updated). Now: **explicit refspec** (`+refs/heads/<b>:refs/remotes/origin/<b>`) so the tracking ref always lands, and `sync`'s fetch is **required** (fails loud offline).
+> 3. **`run` mapped a signal death (`status:null`) to exit 0** → killed/OOM tests looked green. Now: `128 + signum` (+ `signal` in `--json`).
+> 4. **`touch` followed symlinks** → `hash-object` deref'd a link and wrote the target's bytes as a normal file. Now: refuses a symlink leaf and any path whose realpath escapes the box.
+> 5. **`down` prune trusted local `origin/*` refs** → a stale ref could delete the last durable copy. Now: re-fetch (all branches) + prune first, and **fail closed** (keep all) if the remote is unreachable.
+
 
 1. **Recovery completeness.** rigd only snapshots on *its own* `sync --force`/`checkout --force`/`down`. If an agent runs **raw `git` inside the box** (e.g. `rigd run box -- git reset --hard`), rigd isn't in the loop → work can be lost. Is that acceptable, or should `protectCurrentLineage` run more eagerly (e.g. on every `ls`/`run`)?
 2. **`push --force` — now strict (resolved).** `--force` only leases against what *this box* pushed (`box.pushed[branch]`); it fails closed on any branch the box doesn't own, and refuses (`stale info`) if a concurrent writer moved the branch since the box's push. Tested all three: clobber-prevention, own-amend re-push, concurrent-writer rejection. Scrutinize: is "own-pushes-only" too strict for a legitimately rebased *checked-out* branch (you'd push non-force if FF, else use a new branch)?

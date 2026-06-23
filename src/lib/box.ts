@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { git, tryGit } from "./git.ts";
+import { git, tryGit, fetchRemoteBranch } from "./git.ts";
 import { boxDir } from "./paths.ts";
 import { linkInto } from "./symlinks.ts";
 import { loadRegistry, upsertBox, getBox, deleteBox } from "./registry.ts";
@@ -34,6 +34,7 @@ export function createBox(options: CreateBoxOptions): CreatedBox {
   const repoRoot = resolveRepoRoot(options.sourceRepo);
   const base = options.base ?? DEFAULT_BASE;
   const id = options.name ?? deriveBoxId(repoRoot);
+  validateBoxId(id); // a bad id silently corrupts refs/rigd/<id>/… recovery refs
   const dir = boxDir(id);
   if (existsSync(dir)) {
     throw new Error(`Box "${id}" already exists at ${dir}.`);
@@ -79,7 +80,11 @@ export function removeBox(id: string, force = false): string[] {
 /** Re-sync a box to the latest of its base: fetch + detached reset. */
 export function syncBox(id: string, force = false): string {
   const box = requireBox(id);
-  fetchBase(box.repoRoot, box.base);
+  // sync means "give me the latest": a swallowed fetch would silently reset to a
+  // stale base. Require it when the base is a remote branch (fail loud if offline).
+  if (box.base.startsWith("origin/")) {
+    fetchRemoteBranch(box.dir, box.base.slice("origin/".length), { required: true });
+  }
   if (!force) assertSafeToLeave(box);
   else snapshotAbandonedLineage(box); // --force: keep any work we're about to reset off
   git(["-C", box.dir, "checkout", "--detach", box.base]);
@@ -111,10 +116,10 @@ export function checkoutBox(id: string, ref: string, force = false): string {
  */
 function resolveCheckoutRef(box: RigBox, ref: string): string {
   if (ref.startsWith("origin/")) {
-    tryGit(["-C", box.dir, "fetch", "origin", ref.slice("origin/".length)]);
+    fetchRemoteBranch(box.dir, ref.slice("origin/".length));
     return ref;
   }
-  tryGit(["-C", box.dir, "fetch", "origin", ref]);
+  fetchRemoteBranch(box.dir, ref);
   const asRemote = tryGit([
     "-C",
     box.dir,
@@ -145,12 +150,38 @@ function resolveRepoRoot(repo: string): string {
 /** Best-effort refresh of the remote-tracking ref before detaching at it. */
 function fetchBase(repoRoot: string, base: string): void {
   if (!base.startsWith("origin/")) return;
-  tryGit(["-C", repoRoot, "fetch", "origin", base.slice("origin/".length)]);
+  fetchRemoteBranch(repoRoot, base.slice("origin/".length));
 }
 
-/** Repo name, suffixed (`-2`, `-3`, …) when boxes already use it. */
+/** Chars both a git ref path and a filesystem dir tolerate without escaping. */
+const SAFE_BOX_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Reject ids that would corrupt `refs/rigd/<id>/…` (a space/`~`/`:` makes the ref
+ * invalid; git then silently no-ops the recovery write) or escape the boxes dir.
+ */
+function validateBoxId(id: string): void {
+  if (!SAFE_BOX_ID.test(id) || id.includes("..") || id.toLowerCase().endsWith(".lock")) {
+    throw new Error(
+      `Invalid box id "${id}". Use letters, digits and "._-" only ` +
+        `(must start alphanumeric; no "..", no ".lock" suffix).`,
+    );
+  }
+}
+
+/** Coerce a repo basename into a valid box id (auto-derive can't fail on the user). */
+function sanitizeBoxId(raw: string): string {
+  const slug = raw
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[-._]+/, "")
+    .replace(/\.lock$/i, "");
+  return SAFE_BOX_ID.test(slug) ? slug : "box";
+}
+
+/** Repo name (sanitized), suffixed (`-2`, `-3`, …) when boxes already use it. */
 function deriveBoxId(repoRoot: string): string {
-  const name = basename(repoRoot);
+  const name = sanitizeBoxId(basename(repoRoot));
   const taken = new Set(listBoxes().map((box) => box.id));
   if (!taken.has(name)) return name;
   let suffix = 2;

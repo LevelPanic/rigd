@@ -23,6 +23,7 @@ export function runRun(argv: string[]): void {
   } else {
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
+    if (result.signal) process.stderr.write(`\n✗ killed by ${result.signal} (exit ${result.code})\n`);
   }
   process.exitCode = result.code;
 }

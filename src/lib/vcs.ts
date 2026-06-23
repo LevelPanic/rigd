@@ -1,6 +1,6 @@
-import { join, isAbsolute, normalize } from "node:path";
+import { join, isAbsolute, normalize, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { rmSync, existsSync } from "node:fs";
+import { rmSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import { git, tryGit } from "./git.ts";
 import { requireBox } from "./box.ts";
 import { upsertBox } from "./registry.ts";
@@ -62,8 +62,8 @@ export interface PushResult {
 /**
  * Push the box's detached HEAD straight to `origin/<branch>` — no local branch,
  * box stays detached. Guarded: refuses the default/protected branch and empty
- * pushes. `force` fetches the target first to establish a real lease, then uses
- * `--force-with-lease` (never a bare force).
+ * pushes. `force` leases against what THIS box last pushed (no pre-fetch), so it
+ * only ever overwrites this box's own work and never becomes a bare force.
  */
 export function pushBox(id: string, options: PushOptions): PushResult {
   const box = requireBox(id);
@@ -266,7 +266,8 @@ export function touchBranch(id: string, options: TouchOptions): TouchResult {
 function resolveRemoteTip(box: RigBox, branch: string): string {
   let fetchError: string | null = null;
   try {
-    git(["-C", box.dir, "fetch", "origin", branch]);
+    // Explicit refspec so the tracking ref lands even in a single-branch clone.
+    git(["-C", box.dir, "fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
   } catch (error) {
     fetchError = (error as Error).message;
   }
@@ -291,9 +292,11 @@ function resolveRemoteTip(box: RigBox, branch: string): string {
  */
 function stageFileFromBox(box: RigBox, tip: string, rel: string, env: NodeJS.ProcessEnv): boolean {
   assertInsideBox(rel);
-  if (!existsSync(join(box.dir, rel))) {
+  const full = join(box.dir, rel);
+  if (!existsSync(full)) {
     throw new Error(`File not found in box "${box.id}": ${rel}`);
   }
+  assertNotSymlink(box, rel, full);
   const blob = git(["-C", box.dir, "hash-object", "-w", "--", rel]);
   const existing = treeEntryOnBranch(box.dir, tip, rel);
   const mode = existing && isBlobMode(existing.mode) ? existing.mode : "100644";
@@ -317,6 +320,24 @@ function treeEntryOnBranch(
 /** Regular-file modes only — never a tree/symlink/submodule mode in --cacheinfo. */
 function isBlobMode(mode: string): boolean {
   return mode === "100644" || mode === "100755";
+}
+
+/**
+ * Refuse symlinks. `touch` hashes file *content*, so `git hash-object` would
+ * dereference a symlink and write the target's bytes onto the branch as a normal
+ * file — silent exfiltration (a link to `/etc/…`) or just wrong content. We also
+ * reject any path whose real location escapes the box, which catches a symlinked
+ * *parent* (e.g. the linked-in `node_modules`) pointing at the source repo.
+ */
+function assertNotSymlink(box: RigBox, rel: string, full: string): void {
+  if (lstatSync(full).isSymbolicLink()) {
+    throw new Error(`Refusing to touch a symlink: ${rel}. touch copies file content, not links.`);
+  }
+  const real = realpathSync(full);
+  const boxReal = realpathSync(box.dir);
+  if (real !== boxReal && !real.startsWith(boxReal + sep)) {
+    throw new Error(`File resolves outside the box (via a symlinked parent): ${rel}.`);
+  }
 }
 
 /** Reject absolute paths and any `..` escape before reading/hashing. */

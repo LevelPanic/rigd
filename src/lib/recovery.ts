@@ -24,7 +24,10 @@ export function commitsAhead(dir: string, base: string): number {
 export function protectCurrentLineage(box: RigBox): void {
   if (commitsAhead(box.dir, box.base) === 0) return;
   const head = git(["-C", box.dir, "rev-parse", "HEAD"]);
-  tryGit(["-C", box.dir, "update-ref", `${namespaceFor(box)}/head`, head]);
+  // Hard-fail (not tryGit): this write IS the anti-data-loss guarantee. A
+  // swallowed failure (e.g. an invalid ref name) would leave loose commits
+  // unprotected while everything reported success — the worst possible outcome.
+  git(["-C", box.dir, "update-ref", `${namespaceFor(box)}/head`, head]);
 }
 
 /**
@@ -36,7 +39,9 @@ export function snapshotAbandonedLineage(box: RigBox): string | null {
   if (commitsAhead(box.dir, box.base) === 0) return null;
   const head = git(["-C", box.dir, "rev-parse", "HEAD"]);
   const ref = `${namespaceFor(box)}/abandoned-${head}`;
-  tryGit(["-C", box.dir, "update-ref", ref, head]);
+  // Hard-fail: this is the snapshot taken right before HEAD leaves committed
+  // work. If it can't be written, the caller must NOT proceed to discard it.
+  git(["-C", box.dir, "update-ref", ref, head]);
   return ref;
 }
 
@@ -50,10 +55,24 @@ export function isReachableFromRemote(dir: string, sha: string): boolean {
  * Delete recovery refs whose commits are already on a remote (safe — the work
  * is preserved elsewhere); keep the rest so unpushed work is never lost.
  * Returns the refs that were kept.
+ *
+ * "On a remote" is judged from local `origin/*` tracking refs, which can be
+ * stale (branch deleted/rewound upstream). So we **refresh + prune** first; if
+ * the remote is unreachable we **fail closed** — keep every ref rather than risk
+ * deleting the last durable copy of unpushed work.
  */
 export function pruneSafeRecoveryRefs(box: RigBox): string[] {
+  const refs = listRecoveryRefs(box);
+  // Explicit all-branches refspec: a single-branch clone's default refspec only
+  // refreshes one branch, so work pushed to a feature branch would look "not on
+  // the remote" and be kept forever. This mirrors every branch, then prunes.
+  const refreshed =
+    tryGit(["-C", box.dir, "fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"]) !==
+    null;
+  if (!refreshed) return refs.map((entry) => entry.ref); // offline → keep all
+
   const kept: string[] = [];
-  for (const { ref, sha } of listRecoveryRefs(box)) {
+  for (const { ref, sha } of refs) {
     if (isReachableFromRemote(box.dir, sha)) {
       tryGit(["-C", box.dir, "update-ref", "-d", ref]);
     } else {

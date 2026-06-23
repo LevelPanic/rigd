@@ -1,5 +1,6 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { logsDir } from "./paths.ts";
 import { requireBox } from "./box.ts";
@@ -11,6 +12,8 @@ export interface RunResult {
   stdout: string;
   stderr: string;
   code: number;
+  /** Set when the command was killed by a signal (e.g. "SIGTERM"). */
+  signal?: string;
 }
 
 /** Buffer cap for captured output (test suites can be chatty). */
@@ -45,8 +48,23 @@ export function runInBox(id: string, command: string[]): RunResult {
   return {
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
-    code: result.status ?? 0,
+    code: exitCodeOf(result.status, result.signal),
+    signal: result.signal ?? undefined,
   };
+}
+
+/**
+ * The command's true exit code. A process killed by a signal has `status: null`
+ * (with `signal` set) — treating that as 0 makes a killed/OOM'd test look green.
+ * Shell convention: a signal death is `128 + signum`.
+ */
+function exitCodeOf(status: number | null, signal: NodeJS.Signals | null): number {
+  if (status !== null) return status;
+  if (signal) {
+    const num = osConstants.signals[signal];
+    return num ? 128 + num : 1;
+  }
+  return 1; // no status and no signal: an abnormal exit, not a success
 }
 
 /**

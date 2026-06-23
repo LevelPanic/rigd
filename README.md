@@ -118,7 +118,7 @@ Create a detached box.
 |---|---|
 | `[repo]` | Path to (or inside) the source repo. Defaults to the current directory. |
 | `--base <ref>` | Ref to detach at. Default `origin/main`. Accepts a branch, tag, or sha. |
-| `--name <id>` | Box id (and directory name). Auto-derived from the repo name (`myapp`, `myapp-2`, …) when omitted. |
+| `--name <id>` | Box id (and directory name). Auto-derived from the repo name (`myapp`, `myapp-2`, …) when omitted. Must be ref/path-safe (`letters digits ._-`); a name with spaces/`:`/`~` is rejected, an auto-derived one is sanitized — a bad id would corrupt the box's `refs/rigd/<id>/…` recovery refs. |
 | `--json` | Print the created box as JSON (for agents/scripts). |
 
 ```bash
@@ -139,7 +139,7 @@ Switch what a box tracks — a detached checkout to any branch/tag/sha. A **bare
 
 ### `rigd sync <box> [--force]` ✅
 
-Fetch the box's base and detached-reset to it — the safe "get latest" for a detached box. **Refuses** if the box has uncommitted changes **or commits not yet in its base** (resetting would move off them); `--force` resets anyway.
+Fetch the box's base and detached-reset to it — the safe "get latest" for a detached box. **Refuses** if the box has uncommitted changes **or commits not yet in its base** (resetting would move off them); `--force` resets anyway. The fetch is **required** when the base is a remote branch — if the remote is unreachable, `sync` fails loudly rather than silently resetting to a stale local copy.
 
 ### `rigd down <box> [--force]` ✅
 
@@ -147,7 +147,7 @@ Remove a box's worktree and registry entry. **Prunes recovery refs whose work is
 
 ### `rigd run <box> -- <cmd…>` ✅
 
-Run a command inside the box, wait, print stdout/stderr, and exit with the command's code. `--json` returns `{stdout, stderr, code}` for agents. For short commands: tests, typecheck, git, scripts. (Use `--` so the command's own flags aren't parsed by rigd.)
+Run a command inside the box, wait, print stdout/stderr, and exit with the command's code. A command **killed by a signal** (OOM, timeout, `kill`) exits **`128 + signum`** (e.g. 143 for SIGTERM) — never a misleading `0` — so a killed test/build can't look green. `--json` returns `{stdout, stderr, code, signal?}` for agents. For short commands: tests, typecheck, git, scripts. (Use `--` so the command's own flags aren't parsed by rigd.)
 
 ### `rigd spawn <box> -- <cmd…>` ✅
 
@@ -184,7 +184,7 @@ The box's commits ahead of base — each flagged **`[pushed]`** (already on a re
 
 ### `rigd touch <box> <branch> -m <msg> -f <file> [-f <file>…]` ✅
 
-Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches; preserves each file's mode; rejects paths that escape the box; needs a git identity; and **warns when it overwrites existing differing content** on the branch (touch *sets* content — it doesn't merge). See [How `touch` works](#how-touch-works).
+Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches; preserves each file's mode; **rejects paths that escape the box and refuses symlinks** (touch copies file *content*, so a symlink would deref and write its target's bytes onto the branch); needs a git identity; and **warns when it overwrites existing differing content** on the branch (touch *sets* content — it doesn't merge). See [How `touch` works](#how-touch-works).
 
 ---
 
@@ -267,7 +267,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 - **`sync`/`checkout` refuse to strand work** — they stop if the box has uncommitted *or unpushed* changes. `--force` overrides (and can discard). `down --force` discards uncommitted work too.
 - **`push --force` can't clobber what the box doesn't own** — force only works on a branch this box pushed (leasing against its last push), fails closed otherwise, refuses if a concurrent writer moved the branch, and always refuses the default/protected branch. Prevents clobbering teammates or main.
 - **Process tracking is pid-based.** rigd verifies a pid is genuinely the process it spawned (by start time), so a reused pid is never mistaken or wrongly signalled — but tracked processes don't survive a machine reboot. `stop` signals the whole process group, so wrapper commands (`pnpm dev`, etc.) are fully stopped, grandchildren included.
-- **Recovery refs.** Detached lineages are protected under `refs/rigd/<box>/*` (in the source repo). `down` auto-prunes the ones already on a remote and keeps (warns about) unpushed ones, so a removed/reused id is clean. A long-lived box still accumulates `abandoned-*` refs across forced resets — deliberate (never lose work); prune them manually when safe: `git for-each-ref refs/rigd/<box>` then `git update-ref -d <ref>`.
+- **Recovery refs.** Detached lineages are protected under `refs/rigd/<box>/*` (in the source repo). `down` re-fetches + prunes, then drops the refs already on the remote and keeps (warns about) unpushed ones, so a removed/reused id is clean. "Already on the remote" is confirmed against a **freshly fetched** mirror, not a stale local one; if the remote is unreachable, `down` **fails closed** and keeps every ref. A long-lived box still accumulates `abandoned-*` refs across forced resets — deliberate (never lose work); prune them manually when safe: `git for-each-ref refs/rigd/<box>` then `git update-ref -d <ref>`.
 - **Detached HEAD warnings** are expected — that's the design. Recovery refs keep commits safe.
 - **`git branch --show-current` is empty** inside a box (it's detached). A tool that demands a branch name won't find one.
 - **Symlinked deps mean the box shares the source repo's installed packages.** If you change versions in the source repo, boxes see it immediately.

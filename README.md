@@ -53,8 +53,12 @@ rigd ls
 # Re-sync a box to the latest of its base (fetch + reset)
 rigd sync fix-login
 
-# Run a command inside the box (planned — slice 2)
+# Run a command inside the box
 rigd run fix-login -- pnpm test
+
+# Start a long-running process (dev server) and see what's running
+rigd spawn fix-login -- pnpm dev
+rigd ps fix-login
 
 # Surgically commit to any branch on origin, no checkout (planned — slice 4)
 rigd touch fix-login feature/x -m "fix typo" -f src/app.ts
@@ -141,17 +145,25 @@ Fetch the box's base and detached-reset to it — the safe "get latest" for a de
 
 Remove a box's worktree and registry entry. **Warns** if the box has commits not in its base, so you don't drop access to unpushed work. `--force` removes even with uncommitted changes.
 
-### `rigd run <box> -- <cmd…>` 🚧
+### `rigd run <box> -- <cmd…>` ✅
 
-Run a command inside the box, wait, and return stdout/stderr/exit (with `--json` for agents). For short commands: tests, typecheck, git, scripts.
+Run a command inside the box, wait, print stdout/stderr, and exit with the command's code. `--json` returns `{stdout, stderr, code}` for agents. For short commands: tests, typecheck, git, scripts. (Use `--` so the command's own flags aren't parsed by rigd.)
 
-### `rigd spawn <box> -- <cmd…>` 🚧
+### `rigd spawn <box> -- <cmd…>` ✅
 
-Start a long-running process (dev server, watcher) in the background; returns a handle and its port.
+Start a long-running process (dev server, watcher) in the background — detached and unref'd, so it outlives the rigd call. Output streams to a per-process log; returns a process id (`p1`, `p2`, …).
 
-### `rigd ps <box>` · `logs <box> <proc>` · `stop <box> <proc>` 🚧
+### `rigd ps <box> [--json]` ✅
 
-Show what's running on a box, tail a process's output, and stop it.
+Show what's running on a box — id, status (reconciled live from the OS), pid, command.
+
+### `rigd logs <box> <proc> [-f] [-n <lines>]` ✅
+
+Print a process's captured output, or follow it with `-f`.
+
+### `rigd stop <box> <proc>` ✅
+
+SIGTERM a running process and mark it exited.
 
 ### `rigd commit <box> [-m <msg>] [--all] [--no-verify]` 🚧
 
@@ -270,7 +282,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 ## Status & roadmap
 
 - ✅ **Slice 1 — boxes:** `up`, `ls`, `checkout`, `sync`, `down`, dependency symlinking, registry, and the safety guards (sync/checkout refuse unpushed work, down warns).
-- 🚧 **Slice 2 — processes:** `run`, `spawn`, `ps`, `logs`, `stop`.
+- ✅ **Slice 2 — processes:** `run`, `spawn`, `ps`, `logs`, `stop`.
 - 🚧 **Slice 3 — commit & push:** `commit`, `push` (HEAD → branch; `--force-with-lease`, refuses default/empty), loose-commit reconciliation + recovery refs (`commits`).
 - 🚧 **Slice 4 — touch:** no-checkout branch patching.
 

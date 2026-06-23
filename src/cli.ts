@@ -4,6 +4,11 @@ import { runLs } from "./commands/ls.ts";
 import { runDown } from "./commands/down.ts";
 import { runSync } from "./commands/sync.ts";
 import { runCheckout } from "./commands/checkout.ts";
+import { runRun } from "./commands/run.ts";
+import { runSpawn } from "./commands/spawn.ts";
+import { runPs } from "./commands/ps.ts";
+import { runLogs } from "./commands/logs.ts";
+import { runStop } from "./commands/stop.ts";
 import { notYet } from "./commands/stub.ts";
 
 type Handler = (argv: string[]) => void | Promise<void>;
@@ -17,12 +22,14 @@ const COMMANDS: Record<string, Handler> = {
   sync: runSync,
   checkout: runCheckout,
   co: runCheckout,
+  run: runRun,
+  spawn: runSpawn,
+  ps: runPs,
+  logs: runLogs,
+  stop: runStop,
   // Next slices — scaffolded so the surface is visible.
-  run: () => notYet("run"),
-  spawn: () => notYet("spawn"),
-  ps: () => notYet("ps"),
-  logs: () => notYet("logs"),
-  stop: () => notYet("stop"),
+  commit: () => notYet("commit"),
+  push: () => notYet("push"),
   commits: () => notYet("commits"),
   touch: () => notYet("touch"),
 };
@@ -38,10 +45,15 @@ Boxes
   sync <box> [--force]                     Fetch + reset the box to its base
   down <box> [--force]                     Remove a box
 
-Processes (coming next)
-  run | spawn | ps | logs | stop           Run & manage commands inside a box
+Processes
+  run <box> -- <cmd…>                      Run a command, wait, return output
+  spawn <box> -- <cmd…>                    Start a long-running process (logged)
+  ps <box>                                 Show what's running on a box
+  logs <box> <proc> [-f]                   Print/follow a process's output
+  stop <box> <proc>                        Stop a process
 
-Git
+Git (coming next)
+  commit <box> | push <box> --branch <n>   Commit on detached HEAD, push to a branch
   commits <box>                            Show the box's loose (detached) commits
   touch <box> <branch> ...                 Patch any origin branch, no checkout
 `;

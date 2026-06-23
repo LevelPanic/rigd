@@ -9,6 +9,9 @@ import { runSpawn } from "./commands/spawn.ts";
 import { runPs } from "./commands/ps.ts";
 import { runLogs } from "./commands/logs.ts";
 import { runStop } from "./commands/stop.ts";
+import { runCommit } from "./commands/commit.ts";
+import { runPush } from "./commands/push.ts";
+import { runCommits } from "./commands/commits.ts";
 import { notYet } from "./commands/stub.ts";
 
 type Handler = (argv: string[]) => void | Promise<void>;
@@ -27,10 +30,10 @@ const COMMANDS: Record<string, Handler> = {
   ps: runPs,
   logs: runLogs,
   stop: runStop,
-  // Next slices — scaffolded so the surface is visible.
-  commit: () => notYet("commit"),
-  push: () => notYet("push"),
-  commits: () => notYet("commits"),
+  commit: runCommit,
+  push: runPush,
+  commits: runCommits,
+  // Next slice — scaffolded so the surface is visible.
   touch: () => notYet("touch"),
 };
 
@@ -52,10 +55,11 @@ Processes
   logs <box> <proc> [-f]                   Print/follow a process's output
   stop <box> <proc>                        Stop a process
 
-Git (coming next)
-  commit <box> | push <box> --branch <n>   Commit on detached HEAD, push to a branch
-  commits <box>                            Show the box's loose (detached) commits
-  touch <box> <branch> ...                 Patch any origin branch, no checkout
+Git
+  commit <box> -m <msg> [--all]            Commit on the box's detached HEAD
+  push <box> --branch <name> [--pr]        Push HEAD straight to a remote branch
+  commits <box>                            Show the box's commits ahead of base
+  touch <box> <branch> ...                 Patch any origin branch, no checkout (next)
 `;
 
 async function main(): Promise<void> {

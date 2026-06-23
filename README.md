@@ -165,22 +165,22 @@ Print a process's captured output, or follow it with `-f`.
 
 SIGTERM a running process and mark it exited.
 
-### `rigd commit <box> [-m <msg>] [--all] [--no-verify]` 🚧
+### `rigd commit <box> -m <msg> [--all] [--no-verify]` ✅
 
-Commit staged (or `--all`) changes inside the box, on its detached HEAD. Records the loose commit + recovery ref. Hooks run (deps are symlinked); `--no-verify` skips them.
+Commit staged (or `--all`) changes inside the box, on its detached HEAD. Reconciles the box's loose commits and points the recovery ref (`refs/rigd/<box>`) at HEAD. Hooks run (deps are symlinked); `--no-verify` skips them.
 
-### `rigd push <box> --branch <name> [--pr]` 🚧
+### `rigd push <box> --branch <name> [--force] [--pr]` ✅
 
 Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:refs/heads/<name>`) — no local branch, box stays detached. Guards:
 
-- **`--force-with-lease` only** — never a bare force; overwrites a remote branch *only* if it's where you expect.
-- **Refuses the default/protected branch** (e.g. `main`) — that's what PRs are for.
-- **Refuses an empty push** (HEAD == base; nothing to ship).
-- `--pr` opens a pull request via `gh`.
+- **`--force` is `--force-with-lease`** — never a bare force; overwrites a remote branch *only* if it's where you expect.
+- **Refuses the default/protected branch** (`main`/`master`/origin's default) — that's what PRs are for.
+- **Refuses an empty push** (no commits beyond base; nothing to ship).
+- `--pr` opens a pull request via `gh` (best-effort; the push succeeds regardless).
 
-### `rigd commits <box>` 🚧
+### `rigd commits <box> [--json]` ✅
 
-List the box's loose (detached) commits — sha, message, and whether each is attached to a recovery ref.
+List the box's commits ahead of its base — sha + message — protected by the recovery ref.
 
 ### `rigd touch <box> <branch> -m <msg> -f <file…>` 🚧
 
@@ -284,7 +284,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 
 - ✅ **Slice 1 — boxes:** `up`, `ls`, `checkout`, `sync`, `down`, dependency symlinking, registry, and the safety guards (sync/checkout refuse unpushed work, down warns).
 - ✅ **Slice 2 — processes:** `run`, `spawn`, `ps`, `logs`, `stop`.
-- 🚧 **Slice 3 — commit & push:** `commit`, `push` (HEAD → branch; `--force-with-lease`, refuses default/empty), loose-commit reconciliation + recovery refs (`commits`).
+- ✅ **Slice 3 — commit & push:** `commit`, `push` (HEAD → branch; `--force-with-lease`, refuses default/empty), loose-commit reconciliation + recovery refs (`commits`).
 - 🚧 **Slice 4 — touch:** no-checkout branch patching.
 
 ---

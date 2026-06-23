@@ -266,6 +266,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 
 - **`sync`/`checkout` refuse to strand work** — they stop if the box has uncommitted *or unpushed* changes. `--force` overrides (and can discard). `down --force` discards uncommitted work too.
 - **`push` won't bare-force or touch `main`** — non-fast-forward pushes require `--force-with-lease`, and the default/protected branch is refused. Prevents clobbering teammates or main.
+- **Process tracking is pid-based.** rigd verifies a pid is genuinely the process it spawned (by start time), so a reused pid is never mistaken or wrongly signalled — but tracked processes don't survive a machine reboot. `stop` signals the whole process group, so wrapper commands (`pnpm dev`, etc.) are fully stopped, grandchildren included.
 - **Detached HEAD warnings** are expected — that's the design. Recovery refs keep commits safe.
 - **`git branch --show-current` is empty** inside a box (it's detached). A tool that demands a branch name won't find one.
 - **Symlinked deps mean the box shares the source repo's installed packages.** If you change versions in the source repo, boxes see it immediately.

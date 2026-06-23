@@ -8,6 +8,11 @@ export function runStop(argv: string[]): void {
   const [id, procId] = positionals;
   if (!id || !procId) throw new Error("Usage: rigd stop <box> <proc>");
 
-  stopProcess(id, procId);
-  console.log(`✓ stopped ${procId} on "${id}"`);
+  const stopped = stopProcess(id, procId);
+  if (stopped) {
+    console.log(`✓ stopped ${procId} on "${id}"`);
+  } else {
+    console.warn(`⚠ ${procId} on "${id}" did not stop (still alive after SIGKILL).`);
+    process.exitCode = 1;
+  }
 }

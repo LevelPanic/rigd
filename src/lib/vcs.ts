@@ -1,3 +1,6 @@
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { rmSync, existsSync } from "node:fs";
 import { git, tryGit } from "./git.ts";
 import { requireBox } from "./box.ts";
 import { upsertBox } from "./registry.ts";
@@ -143,15 +146,19 @@ function computeCommits(box: RigBox): Array<Omit<LooseCommit, "ref">> {
 }
 
 function assertPushable(box: RigBox, branch: string): void {
-  const blocked = new Set(
-    ["main", "master", defaultBranch(box)].filter((name): name is string => Boolean(name)),
-  );
-  if (blocked.has(branch)) {
+  if (protectedBranchSet(box).has(branch)) {
     throw new Error(`Refusing to push to "${branch}" (default/protected). Use a feature branch + PR.`);
   }
   if (commitsAhead(box.dir, box.base) === 0) {
     throw new Error(`Nothing to push — box "${box.id}" has no commits beyond ${box.base}.`);
   }
+}
+
+/** Branches rigd won't write to directly (push/touch): main, master, origin's default. */
+function protectedBranchSet(box: RigBox): Set<string> {
+  return new Set(
+    ["main", "master", defaultBranch(box)].filter((name): name is string => Boolean(name)),
+  );
 }
 
 /**
@@ -179,4 +186,98 @@ function subjectOf(dir: string, sha: string): string {
 function untrackedCount(dir: string): number {
   const out = tryGit(["-C", dir, "ls-files", "--others", "--exclude-standard"]);
   return out ? out.split("\n").filter(Boolean).length : 0;
+}
+
+// ---- touch: no-checkout branch patching --------------------------------------
+
+export interface TouchOptions {
+  branch: string;
+  /** Paths (relative to the box) whose current content to write onto the branch. */
+  files: string[];
+  message: string;
+}
+
+export interface TouchResult {
+  branch: string;
+  commit: string;
+}
+
+/**
+ * Patch an origin branch with the given files — taken from the box — using git
+ * plumbing, with **no checkout** (the box's HEAD never moves). Builds the new
+ * tree in a throwaway index over the branch tip, commits it, and pushes.
+ */
+export function touchBranch(id: string, options: TouchOptions): TouchResult {
+  const box = requireBox(id);
+  assertNotProtected(box, options.branch);
+  if (options.files.length === 0) {
+    throw new Error("No files given. Use: rigd touch <box> <branch> -m <msg> -f <file…>");
+  }
+
+  tryGit(["-C", box.dir, "fetch", "origin", options.branch]);
+  const tip = tryGit([
+    "-C",
+    box.dir,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/remotes/origin/${options.branch}`,
+  ]);
+  if (!tip) {
+    throw new Error(`Branch "${options.branch}" not found on origin. \`touch\` patches existing branches.`);
+  }
+
+  const indexFile = join(tmpdir(), `rigd-index-${process.pid}-${Date.now()}`);
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  try {
+    git(["-C", box.dir, "read-tree", tip], { env });
+    for (const rel of options.files) {
+      stageFileFromBox(box, tip, rel, env);
+    }
+    const newTree = git(["-C", box.dir, "write-tree"], { env });
+    if (newTree === git(["-C", box.dir, "rev-parse", `${tip}^{tree}`])) {
+      throw new Error(`No changes — the given file(s) already match "${options.branch}".`);
+    }
+    const commit = git(["-C", box.dir, "commit-tree", newTree, "-p", tip, "-m", options.message]);
+    pushCommitToBranch(box, commit, options.branch);
+    return { branch: options.branch, commit };
+  } finally {
+    rmSync(indexFile, { force: true });
+  }
+}
+
+/** Hash a box file into a blob and stage it in the temp index, preserving mode. */
+function stageFileFromBox(box: RigBox, tip: string, rel: string, env: NodeJS.ProcessEnv): void {
+  if (!existsSync(join(box.dir, rel))) {
+    throw new Error(`File not found in box "${box.id}": ${rel}`);
+  }
+  const blob = git(["-C", box.dir, "hash-object", "-w", "--", rel]);
+  const mode = modeOnBranch(box.dir, tip, rel) ?? "100644";
+  git(["-C", box.dir, "update-index", "--add", "--cacheinfo", `${mode},${blob},${rel}`], { env });
+}
+
+/** The file's mode on the branch tip (to preserve executability), or null if new. */
+function modeOnBranch(dir: string, tip: string, rel: string): string | null {
+  const out = tryGit(["-C", dir, "ls-tree", tip, "--", rel]);
+  if (!out) return null;
+  const mode = out.split(/\s+/)[0];
+  return /^\d{6}$/.test(mode) ? mode : null;
+}
+
+function pushCommitToBranch(box: RigBox, commit: string, branch: string): void {
+  try {
+    git(["-C", box.dir, "push", "origin", `${commit}:refs/heads/${branch}`]);
+  } catch (error) {
+    const message = (error as Error).message;
+    if (/rejected|non-fast-forward|fetch first/i.test(message)) {
+      throw new Error(`${message}\n→ "${branch}" moved on the remote between fetch and push. Re-run touch.`);
+    }
+    throw error;
+  }
+}
+
+function assertNotProtected(box: RigBox, branch: string): void {
+  if (protectedBranchSet(box).has(branch)) {
+    throw new Error(`Refusing to touch "${branch}" (default/protected). Use a feature branch.`);
+  }
 }

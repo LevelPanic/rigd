@@ -12,7 +12,7 @@ import { runStop } from "./commands/stop.ts";
 import { runCommit } from "./commands/commit.ts";
 import { runPush } from "./commands/push.ts";
 import { runCommits } from "./commands/commits.ts";
-import { notYet } from "./commands/stub.ts";
+import { runTouch } from "./commands/touch.ts";
 
 type Handler = (argv: string[]) => void | Promise<void>;
 
@@ -33,8 +33,7 @@ const COMMANDS: Record<string, Handler> = {
   commit: runCommit,
   push: runPush,
   commits: runCommits,
-  // Next slice — scaffolded so the surface is visible.
-  touch: () => notYet("touch"),
+  touch: runTouch,
 };
 
 const HELP = `rigd — detached sandboxes for AI agents
@@ -59,7 +58,7 @@ Git
   commit <box> -m <msg> [--all]            Commit on the box's detached HEAD
   push <box> --branch <name> [--pr]        Push HEAD straight to a remote branch
   commits <box>                            Show the box's commits ahead of base
-  touch <box> <branch> ...                 Patch any origin branch, no checkout (next)
+  touch <box> <branch> -m <msg> -f <file>  Patch any origin branch, no checkout
 `;
 
 async function main(): Promise<void> {

@@ -60,7 +60,7 @@ rigd run fix-login -- pnpm test
 rigd spawn fix-login -- pnpm dev
 rigd ps fix-login
 
-# Surgically commit to any branch on origin, no checkout (planned — slice 4)
+# Surgically commit a file to any branch on origin — no checkout
 rigd touch fix-login feature/x -m "fix typo" -f src/app.ts
 
 # Tear it down
@@ -182,9 +182,9 @@ Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:
 
 The box's commits ahead of base, **plus any abandoned lineages** still held by recovery refs — so work that a forced `sync`/`checkout` reset off (or a removed box left behind) stays visible and recoverable, never silently lost.
 
-### `rigd touch <box> <branch> -m <msg> -f <file…>` 🚧
+### `rigd touch <box> <branch> -m <msg> -f <file> [-f <file>…]` ✅
 
-Commit the given files onto **any** origin branch with **no checkout** — git plumbing builds a blob → tree → commit on top of the branch tip and pushes it. See [How `touch` works](#how-touch-works).
+Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches (files already match); preserves each file's mode. See [How `touch` works](#how-touch-works).
 
 ---
 
@@ -286,7 +286,9 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 - ✅ **Slice 1 — boxes:** `up`, `ls`, `checkout`, `sync`, `down`, dependency symlinking, registry, and the safety guards (sync/checkout refuse unpushed work, down warns).
 - ✅ **Slice 2 — processes:** `run`, `spawn`, `ps`, `logs`, `stop`.
 - ✅ **Slice 3 — commit & push:** `commit`, `push` (HEAD → branch; `--force-with-lease`, refuses default/empty), loose-commit reconciliation + recovery refs (`commits`).
-- 🚧 **Slice 4 — touch:** no-checkout branch patching.
+- ✅ **Slice 4 — touch:** no-checkout branch patching (refuses default/no-op, preserves mode).
+
+**All slices shipped — rigd is feature-complete.**
 
 ---
 

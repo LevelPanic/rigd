@@ -195,8 +195,15 @@ function deriveBoxId(repoRoot: string): string {
   return `${name}-${suffix}`;
 }
 
+/**
+ * Tracked, uncommitted changes only. Untracked files are ignored — notably
+ * rigd's own symlinked `node_modules` (a `node_modules/` gitignore rule won't
+ * match them, since a symlink isn't a directory), but also any new file: a
+ * detached checkout/reset carries untracked files over rather than stranding
+ * them, so they're never a reason to refuse leaving the base.
+ */
 function isDirty(dir: string): boolean {
-  return git(["-C", dir, "status", "--porcelain"]).length > 0;
+  return git(["-C", dir, "status", "--porcelain", "--untracked-files=no"]).length > 0;
 }
 
 /**

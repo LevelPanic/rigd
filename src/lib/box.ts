@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { git, tryGit, fetchRemoteBranch } from "./git.ts";
+import { git, tryGit, fetchRemoteBranch, remoteDefaultBranch } from "./git.ts";
 import { boxDir } from "./paths.ts";
 import { linkInto } from "./symlinks.ts";
 import { loadRegistry, upsertBox, getBox, deleteBox } from "./registry.ts";
@@ -12,8 +12,8 @@ import {
 } from "./recovery.ts";
 import type { RigBox } from "../types.ts";
 
-/** A box always lands detached; this is the default commit it detaches at. */
-const DEFAULT_BASE = "origin/main";
+/** Last-resort base when the remote's default branch can't be determined. */
+const FALLBACK_BASE = "origin/main";
 
 export interface CreateBoxOptions {
   /** Path inside (or at) the source repo. Defaults to the caller's cwd. */
@@ -32,7 +32,7 @@ export interface CreatedBox {
 /** Create a detached box: worktree at `base`, deps symlinked in, registered. */
 export function createBox(options: CreateBoxOptions): CreatedBox {
   const repoRoot = resolveRepoRoot(options.sourceRepo);
-  const base = options.base ?? DEFAULT_BASE;
+  const base = options.base ?? resolveDefaultBase(repoRoot);
   const id = options.name ?? deriveBoxId(repoRoot);
   validateBoxId(id); // a bad id silently corrupts refs/rigd/<id>/… recovery refs
   const dir = boxDir(id);
@@ -151,6 +151,12 @@ function resolveRepoRoot(repo: string): string {
 function fetchBase(repoRoot: string, base: string): void {
   if (!base.startsWith("origin/")) return;
   fetchRemoteBranch(repoRoot, base.slice("origin/".length));
+}
+
+/** The base a box detaches at when `--base` is omitted: the remote's real default branch. */
+function resolveDefaultBase(repoRoot: string): string {
+  const branch = remoteDefaultBranch(repoRoot);
+  return branch ? `origin/${branch}` : FALLBACK_BASE;
 }
 
 /** Chars both a git ref path and a filesystem dir tolerate without escaping. */

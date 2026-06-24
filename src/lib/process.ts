@@ -3,6 +3,7 @@ import { openSync, closeSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { logsDir } from "./paths.ts";
+import { sleepSync } from "./sleep.ts";
 import { requireBox } from "./box.ts";
 import { upsertBox } from "./registry.ts";
 import type { RigBox, RigProcess } from "../types.ts";
@@ -14,7 +15,12 @@ export interface RunResult {
   code: number;
   /** Set when the command was killed by a signal (e.g. "SIGTERM"). */
   signal?: string;
+  /** True when the command exceeded `--timeout` and was killed. */
+  timedOut?: boolean;
 }
+
+/** Exit code for a command killed by `--timeout` (GNU `timeout` convention). */
+const TIMEOUT_EXIT_CODE = 124;
 
 /** Buffer cap for captured output (test suites can be chatty). */
 const MAX_OUTPUT_BYTES = 50 * 1024 * 1024;
@@ -35,7 +41,7 @@ const PID_REUSE_TOLERANCE_MS = 5000;
  * Run a command in the box, wait, and return its captured output. For short
  * commands an agent needs the result of — tests, typecheck, git, scripts.
  */
-export function runInBox(id: string, command: string[]): RunResult {
+export function runInBox(id: string, command: string[], options: RunOptions = {}): RunResult {
   const box = requireBox(id);
   assertCommand(command);
   const result = spawnSync(command[0], command.slice(1), {
@@ -43,14 +49,24 @@ export function runInBox(id: string, command: string[]): RunResult {
     encoding: "utf-8",
     env: process.env,
     maxBuffer: MAX_OUTPUT_BYTES,
+    timeout: options.timeoutMs, // undefined = no limit
+    killSignal: "SIGKILL", // only applied if the timeout fires
   });
-  if (result.error) throw result.error;
+  const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  if (result.error && !timedOut) throw result.error; // a real spawn failure (ENOENT, …)
   return {
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
-    code: exitCodeOf(result.status, result.signal),
+    code: timedOut ? TIMEOUT_EXIT_CODE : exitCodeOf(result.status, result.signal),
     signal: result.signal ?? undefined,
+    timedOut: timedOut || undefined,
   };
+}
+
+/** Options for a foreground `run`. */
+export interface RunOptions {
+  /** Kill the command (SIGKILL) after this many ms; omit for no limit. */
+  timeoutMs?: number;
 }
 
 /**
@@ -218,11 +234,6 @@ function waitForGone(proc: RigProcess, timeoutMs: number): boolean {
     sleepSync(STOP_POLL_MS);
   }
   return !isOurProcess(proc);
-}
-
-/** Synchronous sleep (no subprocess, no busy-wait) for the stop grace period. */
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function nextProcessId(box: RigBox): string {

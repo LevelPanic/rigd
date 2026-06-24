@@ -49,6 +49,20 @@ export function fetchRemoteBranch(
   else tryGit(args);
 }
 
+/**
+ * The remote's default branch name (`main`, `master`, `develop`, …) or null if
+ * undeterminable. Prefers the locally-known `origin/HEAD`; falls back to asking
+ * the remote (`ls-remote --symref`) so a non-`main` default is still detected.
+ * Shared by box creation (the default base) and push/touch protection.
+ */
+export function remoteDefaultBranch(dir: string): string | null {
+  const local = tryGit(["-C", dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (local) return local.replace(/^refs\/remotes\/origin\//, "");
+  const remote = tryGit(["-C", dir, "ls-remote", "--symref", "origin", "HEAD"]);
+  const match = remote?.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m);
+  return match ? match[1] : null;
+}
+
 function gitErrorMessage(error: unknown): string {
   const detail = error as { stderr?: unknown; message?: string };
   const stderr =

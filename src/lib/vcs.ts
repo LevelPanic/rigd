@@ -1,12 +1,13 @@
 import { join, isAbsolute, normalize, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { rmSync, existsSync, lstatSync, realpathSync } from "node:fs";
-import { git, tryGit } from "./git.ts";
+import { git, tryGit, remoteDefaultBranch } from "./git.ts";
 import { requireBox } from "./box.ts";
 import { upsertBox } from "./registry.ts";
 import {
   commitsAhead,
   protectCurrentLineage,
+  snapshotAbandonedLineage,
   listRecoveryRefs,
   isReachableFromRemote,
 } from "./recovery.ts";
@@ -16,12 +17,15 @@ import type { LooseCommit, RigBox } from "../types.ts";
 const FIELD = "\x1f";
 
 export interface CommitOptions {
-  message: string;
+  /** Required for a normal commit; optional with `amend` (keeps the old message). */
+  message?: string;
   /** Stage tracked modifications (`git commit -a`). */
   all?: boolean;
   /** Stage everything incl. new/deleted files (`git add -A`) before committing. */
   addAll?: boolean;
   noVerify?: boolean;
+  /** Rewrite the top commit (`git commit --amend`) instead of adding a new one. */
+  amend?: boolean;
 }
 
 export interface CommitResult {
@@ -36,7 +40,20 @@ export function commitInBox(id: string, options: CommitOptions): CommitResult {
   const box = requireBox(id);
   if (options.addAll) git(["-C", box.dir, "add", "-A"]);
 
-  const args = ["-C", box.dir, "commit", "-m", options.message];
+  const args = ["-C", box.dir, "commit"];
+  if (options.amend) {
+    // Amend rewrites the top commit — the pre-amend version would be orphaned.
+    // Stamp it first (append-only) so the original is never lost to GC.
+    snapshotAbandonedLineage(box);
+    args.push("--amend");
+    if (options.message) args.push("-m", options.message);
+    else args.push("--no-edit");
+  } else {
+    if (!options.message) {
+      throw new Error("A commit message is required (omit only with --amend).");
+    }
+    args.push("-m", options.message);
+  }
   if (options.all && !options.addAll) args.push("--all");
   if (options.noVerify) args.push("--no-verify");
   git(args);
@@ -212,17 +229,9 @@ function protectedBranchSet(box: RigBox): Set<string> {
   );
 }
 
-/**
- * The remote's default branch. Prefers the locally-known `origin/HEAD`; falls
- * back to asking the remote (`ls-remote --symref`) so a non-standard default
- * (`trunk`, `develop`) is still protected even when `origin/HEAD` isn't set.
- */
+/** The remote's default branch (shared with box creation). */
 function defaultBranch(box: RigBox): string | null {
-  const local = tryGit(["-C", box.dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-  if (local) return local.replace("refs/remotes/origin/", "");
-  const remote = tryGit(["-C", box.dir, "ls-remote", "--symref", "origin", "HEAD"]);
-  const match = remote?.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m);
-  return match ? match[1] : null;
+  return remoteDefaultBranch(box.dir);
 }
 
 /** True when `ancestor` is an ancestor of (or equal to) `descendant`. */
@@ -245,6 +254,8 @@ export interface TouchOptions {
   branch: string;
   /** Paths (relative to the box) whose current content to write onto the branch. */
   files: string[];
+  /** Paths to delete from the branch (must currently exist on it). */
+  removals?: string[];
   message: string;
 }
 
@@ -253,6 +264,8 @@ export interface TouchResult {
   commit: string;
   /** Files whose existing (differing) content on the branch was replaced. */
   overwrites: string[];
+  /** Files deleted from the branch. */
+  removed: string[];
 }
 
 /**
@@ -264,8 +277,9 @@ export function touchBranch(id: string, options: TouchOptions): TouchResult {
   const box = requireBox(id);
   assertNotProtected(box, options.branch);
   assertIdentity(box);
-  if (options.files.length === 0) {
-    throw new Error("No files given. Use: rigd touch <box> <branch> -m <msg> -f <file…>");
+  const removals = options.removals ?? [];
+  if (options.files.length === 0 && removals.length === 0) {
+    throw new Error("Nothing to do. Give -f <file> to add/update and/or --rm <file> to delete.");
   }
 
   const tip = resolveRemoteTip(box, options.branch);
@@ -277,16 +291,34 @@ export function touchBranch(id: string, options: TouchOptions): TouchResult {
     for (const rel of options.files) {
       if (stageFileFromBox(box, tip, rel, env)) overwrites.push(rel);
     }
+    for (const rel of removals) {
+      removeFileFromIndex(box, tip, options.branch, rel, env);
+    }
     const newTree = git(["-C", box.dir, "write-tree"], { env });
     if (newTree === git(["-C", box.dir, "rev-parse", `${tip}^{tree}`])) {
       throw new Error(`No changes — the given file(s) already match "${options.branch}".`);
     }
     const commit = git(["-C", box.dir, "commit-tree", newTree, "-p", tip, "-m", options.message]);
     pushCommitToBranch(box, commit, options.branch);
-    return { branch: options.branch, commit, overwrites };
+    return { branch: options.branch, commit, overwrites, removed: removals };
   } finally {
     rmSync(indexFile, { force: true });
   }
+}
+
+/** Drop a path from the temp index so the new tree omits it. Must exist on the branch. */
+function removeFileFromIndex(
+  box: RigBox,
+  tip: string,
+  branch: string,
+  rel: string,
+  env: NodeJS.ProcessEnv,
+): void {
+  assertInsideBox(rel);
+  if (treeEntryOnBranch(box.dir, tip, rel) === null) {
+    throw new Error(`Can't remove "${rel}" — it isn't a file on "${branch}".`);
+  }
+  git(["-C", box.dir, "update-index", "--force-remove", rel], { env });
 }
 
 /** Fetch the branch and return its tip, distinguishing not-found from unreachable. */

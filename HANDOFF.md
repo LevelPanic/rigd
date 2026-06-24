@@ -26,9 +26,10 @@ Goal: let an agent test/verify/deliver changes to branches **without touching th
 src/cli.ts                 # command router (parseArgs per command)
 src/types.ts               # RigBox, RigProcess, LooseCommit, Registry
 src/lib/
-  git.ts                   # safe git exec (arg arrays); surfaces real stderr on failure
+  git.ts                   # safe git exec (arg arrays); fetch refspec helper; default-branch detect
   paths.ts                 # ~/.rigd layout (RIGD_HOME override)
-  registry.ts              # load/save/get/upsert/delete boxes (JSON)
+  sleep.ts                 # sleepSync (stop grace + registry lock backoff)
+  registry.ts              # boxes JSON: atomic writes + file lock around mutations
   symlinks.ts              # link node_modules (+ apps/*, packages/*) + env into a box
   box.ts                   # box lifecycle: create(detached)/list/checkout/sync/remove + guards
   recovery.ts              # append-only recovery refs (refs/rigd/<box>/*) — the anti-data-loss layer
@@ -59,7 +60,8 @@ No unit-test suite yet — verified via **bare-repo fixture smoke tests** (creat
 - box: up(detached)/ls/down + node_modules symlink; `sync` refuses unpushed (+ `--force` resets); `checkout` roams; `down` warns.
 - processes: run (output + exit code + `--json`); spawn (detached, logged); ps/logs/stop; **group-kill of a grandchild**; SIGKILL escalation on a SIGTERM-ignorer; failed-launch detection.
 - vcs: commit `--all`/`--add-all` + untracked warning; **abandon→recommit survives `git gc --prune=now`** (the data-loss fix); `commits` shows recovered lineage; push guards (default/empty) + force-with-lease; touch patches a branch with HEAD unmoved + guards.
-- **second-opinion pass** (`scripts`-free smoke, all green): invalid `--name` rejected + spaced repo dir sanitized; recovery ref provably written after commit; SIGTERM `run` → exit 143 (clean → 0); `touch` finds a branch in a **single-branch clone**; `touch` refuses a symlink + a path resolving outside the box; offline `sync` fails loud; offline `down` **keeps** an unpushed recovery ref while online `down` prunes a pushed one.
+- **second-opinion pass** (smoke, all green): invalid `--name` rejected + spaced repo dir sanitized; recovery ref provably written after commit; SIGTERM `run` → exit 143 (clean → 0); `touch` finds a branch in a **single-branch clone**; `touch` refuses a symlink + a path resolving outside the box; offline `sync` fails loud; offline `down` **keeps** an unpushed recovery ref while online `down` prunes a pushed one.
+- **features pass** (smoke, all green): `up` with no `--base` on a `master`-default repo → `origin/master`; `commit --amend` rewrites HEAD, keeps it 1-ahead, and stamps the pre-amend commit to a recovery ref; `touch --rm` deletes a branch file (and refuses a non-existent one); `run --timeout 1` on `sleep 5` → exit 124 (fast command → 0; `--timeout 0` rejected); **6 parallel `spawn`s keep all 6 box entries** (registry lock holds).
 
 Re-run any check: see §6.
 
@@ -75,14 +77,14 @@ Re-run any check: see §6.
 > 5. **`down` prune trusted local `origin/*` refs** → a stale ref could delete the last durable copy. Now: re-fetch (all branches) + prune first, and **fail closed** (keep all) if the remote is unreachable.
 
 
-1. **Recovery completeness.** rigd only snapshots on *its own* `sync --force`/`checkout --force`/`down`. If an agent runs **raw `git` inside the box** (e.g. `rigd run box -- git reset --hard`), rigd isn't in the loop → work can be lost. Is that acceptable, or should `protectCurrentLineage` run more eagerly (e.g. on every `ls`/`run`)?
+1. **Recovery completeness (accepted limitation).** rigd snapshots on its *own* destructive ops (`sync --force`/`checkout --force`/`down`/`commit --amend`). An agent running **raw history-rewrite inside the box** (`rigd run box -- git reset --hard`) is outside rigd's loop → that work can be lost. Deliberately not solved (it'd mean intercepting every `run` git call); documented as a known edge. The reflog still holds it for ~90 days.
 2. **`push --force` — strict, with a leased escape hatch (resolved).** `--force` leases against what *this box* pushed (`box.pushed[branch]`); it fails closed on any branch the box doesn't own and refuses (`stale info`) if a concurrent writer moved the branch. The "too strict for a rebased *checked-out* branch?" question is answered by **`--expect <sha>`**: the caller names the tip it has seen, used as the lease baseline — so it can force-push an unowned branch (e.g. a later box rebasing a PR branch) but a stale `--expect` is still refused (never a bare force; the sha must resolve locally). Tested: clobber-prevention, own-amend re-push, concurrent-writer rejection, and all four `--expect` paths (refuse-without, succeed-with-seen-tip, refuse-stale, reject `--expect` sans `--force`).
 3. **Process start-time identity.** `ps -o lstart=` parsed via `Date.parse`, compared to ISO `startedAt` within a 5s tolerance. Confirm this is robust across timezones/DST/locale and on Linux (developed on macOS). Tolerance too loose/tight?
-4. **touch edge cases.** Reviewed + hardened: rejects path escapes (`..`/absolute), preserves blob mode (guards against tree/symlink/submodule modes), warns on overwriting differing branch content, checks committer identity, distinguishes offline-fetch from not-found. Still open: **no deletions** (add/update only); a **brand-new executable loses `+x`** (defaults `100644`); **symlink/binary** content unverified.
-5. **Registry concurrency.** load-modify-save is not atomic — parallel `spawn`/`commit` could clobber. Fine for sequential agent use; flag if that assumption is wrong.
-6. **Protected-branch policy.** push *and* touch refuse the default branch by design. The user's stated intent for `touch` was "any branch on origin" — is refusing `main` too strict? Should there be `--allow-protected`?
-7. **Deferred by the user:** no shell in `run`/`spawn` (no `&&`/pipes/globs — use `sh -c`), and no `run` timeout (a hung command blocks). Intentional gaps.
-8. **Recovery refs** under `refs/rigd/<box>/*`: `down` now prunes the ones whose work is already on a remote and keeps (warns about) unpushed ones, so a removed/reused id is clean. Live boxes still accumulate `abandoned-*` refs across forced resets (by design — safety); no `commits --prune` for a live box yet.
+4. **touch edge cases.** Reviewed + hardened: rejects path escapes (`..`/absolute) and symlinks, preserves blob mode (guards against tree/symlink/submodule modes), warns on overwriting differing branch content, checks committer identity, distinguishes offline-fetch from not-found. **Deletions now supported** (`--rm`, must exist on the branch). Still open: a **brand-new executable loses `+x`** (defaults `100644`); **binary** content unverified.
+5. **Registry concurrency — resolved.** Writes are atomic (temp + rename) and mutations hold a file lock (load happens inside it), so parallel boxes can't clobber entries or leave a half-written file; a stale lock (crashed holder) is reclaimed after 15s. Residual: two commands on the **same** box at once still race on the box object read far from the write — acceptable for agent use, flag if not.
+6. **Protected-branch policy.** push *and* touch refuse the default branch by design (now the *detected* default, not hardcoded `main`). The user's stated intent for `touch` was "any branch on origin" — is refusing the default too strict? Should there be `--allow-protected`?
+7. **Deferred by the user:** no shell in `run`/`spawn` (no `&&`/pipes/globs — use `sh -c`). `run` now has an opt-in `--timeout`; without it a command can still block (by design — most runs shouldn't be capped).
+8. **Recovery refs** under `refs/rigd/<box>/*`: `down` re-fetches + prunes the ones whose work is already on a remote (fail-closed when offline) and keeps (warns about) unpushed ones, so a removed/reused id is clean. Live boxes still accumulate `abandoned-*` refs across forced resets / amends (by design — safety); no `commits --prune` for a live box yet.
 
 ---
 

@@ -48,17 +48,19 @@ Boxes
   down <box> [--force]                     Remove a box
 
 Processes
-  run <box> -- <cmd…>                      Run a command, wait, return output
+  run <box> [--timeout <s>] -- <cmd…>      Run a command, wait, return output
   spawn <box> -- <cmd…>                    Start a long-running process (logged)
   ps <box>                                 Show what's running on a box
   logs <box> <proc> [-f]                   Print/follow a process's output
   stop <box> <proc>                        Stop a process
 
 Git
-  commit <box> -m <msg> [--all]            Commit on the box's detached HEAD
-  push <box> --branch <name> [--pr]        Push HEAD straight to a remote branch
+  commit <box> -m <msg> [--all] [--amend]  Commit on the box's detached HEAD
+  push <box> --branch <name> [--force]     Push HEAD straight to a remote branch
+              [--expect <sha>] [--pr]
   commits <box>                            Show the box's commits ahead of base
-  touch <box> <branch> -m <msg> -f <file>  Patch any origin branch, no checkout
+  touch <box> <branch> -m <msg>            Patch any origin branch, no checkout
+        [-f <file>…] [--rm <file>…]
 `;
 
 async function main(): Promise<void> {

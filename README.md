@@ -117,7 +117,7 @@ Create a detached box.
 | Option | Description |
 |---|---|
 | `[repo]` | Path to (or inside) the source repo. Defaults to the current directory. |
-| `--base <ref>` | Ref to detach at. Default `origin/main`. Accepts a branch, tag, or sha. |
+| `--base <ref>` | Ref to detach at. Defaults to **the remote's actual default branch** (`origin/main`, `origin/master`, `origin/develop`, …), detected from `origin/HEAD`. Accepts a branch, tag, or sha. |
 | `--name <id>` | Box id (and directory name). Auto-derived from the repo name (`myapp`, `myapp-2`, …) when omitted. Must be ref/path-safe (`letters digits ._-`); a name with spaces/`:`/`~` is rejected, an auto-derived one is sanitized — a bad id would corrupt the box's `refs/rigd/<id>/…` recovery refs. |
 | `--json` | Print the created box as JSON (for agents/scripts). |
 
@@ -147,7 +147,7 @@ Remove a box's worktree and registry entry. **Prunes recovery refs whose work is
 
 ### `rigd run <box> -- <cmd…>` ✅
 
-Run a command inside the box, wait, print stdout/stderr, and exit with the command's code. A command **killed by a signal** (OOM, timeout, `kill`) exits **`128 + signum`** (e.g. 143 for SIGTERM) — never a misleading `0` — so a killed test/build can't look green. `--json` returns `{stdout, stderr, code, signal?}` for agents. For short commands: tests, typecheck, git, scripts. (Use `--` so the command's own flags aren't parsed by rigd.)
+Run a command inside the box, wait, print stdout/stderr, and exit with the command's code. **`--timeout <s>`** kills a command that runs too long (SIGKILL) and exits **`124`** — so a hung test or an accidental `pnpm dev` can't freeze the agent's turn. A command **killed by a signal** (OOM, `kill`) exits **`128 + signum`** (e.g. 143 for SIGTERM) — never a misleading `0` — so a killed test/build can't look green. `--json` returns `{stdout, stderr, code, signal?, timedOut?}` for agents. For short commands: tests, typecheck, git, scripts. (Use `--` so the command's own flags aren't parsed by rigd.)
 
 ### `rigd spawn <box> -- <cmd…>` ✅
 
@@ -165,9 +165,9 @@ Print a process's captured output, or follow it with `-f`.
 
 SIGTERM a running process and mark it exited.
 
-### `rigd commit <box> -m <msg> [--all] [--add-all] [--no-verify]` ✅
+### `rigd commit <box> -m <msg> [--all] [--add-all] [--amend] [--no-verify]` ✅
 
-Commit on the box's detached HEAD. `--all` stages tracked modifications (it **skips new files** — you'll be warned); `--add-all` stages everything incl. new/deleted files. Protects the lineage with a recovery ref (`refs/rigd/<box>/head`). Hooks run (deps are symlinked); `--no-verify` skips them.
+Commit on the box's detached HEAD. `--all` stages tracked modifications (it **skips new files** — you'll be warned); `--add-all` stages everything incl. new/deleted files. **`--amend`** rewrites the top commit instead of adding one (message optional — omit to keep it); the pre-amend commit is first stamped to an append-only recovery ref, so it's never lost. Protects the lineage with a recovery ref (`refs/rigd/<box>/head`). Hooks run (deps are symlinked); `--no-verify` skips them.
 
 ### `rigd push <box> --branch <name> [--force] [--expect <sha>] [--pr]` ✅
 
@@ -183,9 +183,9 @@ Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:
 
 The box's commits ahead of base — each flagged **`[pushed]`** (already on a remote) or **`[local]`** — **plus any abandoned lineages** still held by recovery refs, so work that a forced `sync`/`checkout` reset off (or a removed box left behind) stays visible and recoverable, never silently lost.
 
-### `rigd touch <box> <branch> -m <msg> -f <file> [-f <file>…]` ✅
+### `rigd touch <box> <branch> -m <msg> [-f <file>…] [--rm <file>…]` ✅
 
-Commit the given files (taken from the box) onto an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. The box's HEAD never moves. Refuses the default/protected branch and no-op patches; preserves each file's mode; **rejects paths that escape the box and refuses symlinks** (touch copies file *content*, so a symlink would deref and write its target's bytes onto the branch); needs a git identity; and **warns when it overwrites existing differing content** on the branch (touch *sets* content — it doesn't merge). See [How `touch` works](#how-touch-works).
+Patch an **existing** origin branch with **no checkout** — git plumbing builds blob → tree → commit on top of the branch tip in a throwaway index and pushes it. `-f` writes a box file's content onto the branch; **`--rm`** deletes a file from it (must currently exist on the branch). At least one `-f` or `--rm` is required. The box's HEAD never moves. Refuses the default/protected branch and no-op patches; preserves each file's mode; **rejects paths that escape the box and refuses symlinks** (touch copies file *content*, so a symlink would deref and write its target's bytes onto the branch); needs a git identity; and **warns when it overwrites existing differing content** on the branch (touch *sets* content — it doesn't merge). See [How `touch` works](#how-touch-works).
 
 ---
 
@@ -272,6 +272,7 @@ A corrupt `registry.json` won't brick rigd — it falls back to empty and the wo
 - **Detached HEAD warnings** are expected — that's the design. Recovery refs keep commits safe.
 - **`git branch --show-current` is empty** inside a box (it's detached). A tool that demands a branch name won't find one.
 - **Symlinked deps mean the box shares the source repo's installed packages.** If you change versions in the source repo, boxes see it immediately.
+- **The registry is safe under parallelism.** Writes are atomic (temp file + rename) and mutations take a short file lock, so concurrent boxes can't drop each other's entries or leave a half-written `registry.json`. (A stale lock from a crashed command is auto-reclaimed after 15s.) The one residual race is two commands mutating the **same** box at the same instant — don't do that.
 
 ---
 

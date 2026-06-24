@@ -52,6 +52,13 @@ export function commitInBox(id: string, options: CommitOptions): CommitResult {
 export interface PushOptions {
   branch: string;
   force?: boolean;
+  /**
+   * The remote tip the caller has *seen* and is consciously overwriting. Escape
+   * hatch for force-pushing a branch this box didn't push itself (e.g. a rebased
+   * PR branch picked up in a later box). Still a lease — if the real tip differs,
+   * the push is refused, so a concurrent writer is never clobbered.
+   */
+  expect?: string;
 }
 
 export interface PushResult {
@@ -72,11 +79,14 @@ export function pushBox(id: string, options: PushOptions): PushResult {
   const args = ["-C", box.dir, "push", "origin", `HEAD:refs/heads/${options.branch}`];
 
   if (options.force) {
-    // Lease against what THIS box last put on (or fetched from) the branch — NOT
-    // a fresh fetch. A fresh fetch would reset the baseline to "now" and make
-    // force-with-lease a bare force; this version actually refuses to overwrite
-    // work the box hasn't seen.
-    args.push(`--force-with-lease=${options.branch}:${leaseBaseline(box, options.branch)}`);
+    // Lease against what THIS box last put on the branch — or, when given, the
+    // tip the caller explicitly says it has seen (--expect). NOT a fresh fetch:
+    // a fresh fetch would reset the baseline to "now" and make force-with-lease
+    // a bare force. Either way it stays a lease and refuses unseen work.
+    const baseline = options.expect
+      ? resolveExpectedTip(box, options.expect)
+      : leaseBaseline(box, options.branch);
+    args.push(`--force-with-lease=${options.branch}:${baseline}`);
   }
 
   try {
@@ -111,8 +121,25 @@ function leaseBaseline(box: RigBox, branch: string): string {
   if (lastPushed) return lastPushed;
   throw new Error(
     `Refusing to force-push "${branch}": this box hasn't pushed it, so --force would overwrite work it doesn't own. ` +
-      `Push to a new branch, or (for a fast-forward) push without --force.`,
+      `Push to a new branch, push without --force (for a fast-forward), or pass --expect <sha> with the tip you've seen.`,
   );
+}
+
+/**
+ * Resolve an `--expect` value to a local object sha. `force-with-lease` compares
+ * the remote ref against this locally, so the object must be present — fetch the
+ * branch first (`rigd checkout origin/<branch>`) if it isn't. Fails clearly
+ * rather than letting git emit a cryptic lease error.
+ */
+function resolveExpectedTip(box: RigBox, expect: string): string {
+  const sha = tryGit(["-C", box.dir, "rev-parse", "--verify", "--quiet", `${expect}^{commit}`]);
+  if (!sha) {
+    throw new Error(
+      `Can't resolve --expect "${expect}" locally. Fetch the branch first ` +
+        `(e.g. \`rigd checkout origin/<branch>\`), then pass the tip you saw.`,
+    );
+  }
+  return sha;
 }
 
 /** Remember what we put on the branch, so a later force can lease against it. */

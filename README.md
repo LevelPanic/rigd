@@ -169,11 +169,12 @@ SIGTERM a running process and mark it exited.
 
 Commit on the box's detached HEAD. `--all` stages tracked modifications (it **skips new files** — you'll be warned); `--add-all` stages everything incl. new/deleted files. Protects the lineage with a recovery ref (`refs/rigd/<box>/head`). Hooks run (deps are symlinked); `--no-verify` skips them.
 
-### `rigd push <box> --branch <name> [--force] [--pr]` ✅
+### `rigd push <box> --branch <name> [--force] [--expect <sha>] [--pr]` ✅
 
 Ship the box's detached HEAD straight to `origin/<name>` (`git push origin HEAD:refs/heads/<name>`) — no local branch, box stays detached. Guards:
 
 - **`--force` only works on a branch THIS box pushed** — it leases against your last push (`--force-with-lease`), so it refuses if a concurrent writer moved the branch, and **fails closed** on any branch the box doesn't own (can't clobber unseen work).
+- **`--expect <sha>` is the escape hatch** for force-pushing a branch this box *didn't* push — e.g. a PR branch a later box rebased. You name the tip you've **seen** (from `checkout`/`commits`); it's still a lease, so a stale `--expect` (someone moved the branch since) is **refused**, never clobbered. The sha must be present locally — fetch it first (`rigd checkout origin/<branch>`).
 - **Refuses the default/protected branch** (`main`/`master`/origin's default) — that's what PRs are for.
 - **Refuses an empty push** (no commits beyond base; nothing to ship).
 - `--pr` opens a pull request via `gh` (best-effort; the push succeeds regardless).
